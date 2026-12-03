@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101116" />
+    <title>ChatPlace — Find your people</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <section class="auth-gate" id="auth-gate" aria-live="polite">
+      <div class="auth-card">
+        <a class="brand auth-brand" href="#" aria-label="ChatPlace home">
+          <span class="brand-mark">C<span>.</span></span><span class="brand-name">ChatPlace</span>
+        </a>
+        <div id="auth-content"><p class="page-description">Connecting to ChatPlace…</p></div>
+      </div>
+      <p class="auth-credit">A little corner of the internet, made by Caleb Bennett.</p>
+    </section>
+    <div class="app-shell hidden" id="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#" aria-label="ChatPlace home">
+          <span class="brand-mark">C<span>.</span></span>
+          <span class="brand-name">ChatPlace</span>
+        </a>
+        <button class="server-card" id="server-card">
+          <span class="server-icon">✳</span>
+          <span class="server-copy"><strong>The Hangout</strong><small><i class="status-dot"></i> <span id="server-online-count">0 people around</span></small></span>
+          <span class="chevron">⌄</span>
+        </button>
+        <div class="side-label">YOUR SPACE</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          <button class="nav-item active" data-view="chat"><span class="nav-icon">⌂</span> Chat <span class="nav-count">3</span></button>
+          <button class="nav-item" data-view="leaderboard"><span class="nav-icon">♧</span> Leaderboard</button>
+          <button class="nav-item" data-view="applications"><span class="nav-icon">✉</span> Rank applications <span class="nav-count app-count">0</span></button>
+          <button class="nav-item" data-view="shop"><span class="nav-icon">✦</span> The shop</button>
+          <button class="nav-item staff-nav hidden" data-view="staff"><span class="nav-icon">⬡</span> Staff room <span class="staff-pill">STAFF</span></button>
+        </nav>
+        <div class="side-label channels-label">CHANNELS <button id="add-channel" aria-label="Add a channel">+</button></div>
+        <div class="channel-list">
+          <button class="channel active" data-channel="general"><span>#</span> general</button>
+          <button class="channel" data-channel="introductions"><span>#</span> introductions</button>
+          <button class="channel" data-channel="gaming"><span>#</span> gaming</button>
+          <button class="channel" data-channel="creative"><span>#</span> creative-corner</button>
+        </div>
+        <div class="sidebar-spacer"></div>
+        <div class="sidebar-note"><span class="sparkle">✦</span><strong>A little kindness goes a long way.</strong><small>Make this place yours.</small></div>
+        <button class="user-card" id="profile-button">
+          <span class="avatar avatar-caleb" id="sidebar-avatar">CB</span>
+          <span class="user-copy"><strong id="sidebar-name">Member</strong><small id="sidebar-rank"><span class="rank-tag member">MEMBER</span></small></span>
+          <span class="user-menu">•••</span>
+        </button>
+        <div class="sidebar-credit">Made with care by <strong>Caleb Bennett</strong></div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="breadcrumbs"><span class="crumb-server">The Hangout</span><span class="crumb-slash">/</span><span id="top-context"># general</span></div>
+          <div class="top-actions">
+            <label class="search-box"><span>⌕</span><input id="search-input" type="search" placeholder="Search ChatPlace" aria-label="Search ChatPlace" /><kbd>⌘ K</kbd></label>
+            <button class="icon-button notification-button" aria-label="Notifications">♢<i></i></button>
+            <button class="wallet" id="wallet-open"><span class="wallet-coin">●</span><span id="coin-count">125</span><span class="wallet-separator"></span><span class="wallet-gem">◆</span><span id="gem-count">18</span></button>
+          </div>
+        </header>
+        <div id="view-root" class="view-root"></div>
+      </main>
+      <aside class="rightbar" id="rightbar"></aside>
+    </div>
+    <div class="toast-region" id="toast-region" aria-live="polite"></div>
+    <dialog id="modal" class="modal"></dialog>
+    <input id="avatar-upload" type="file" accept="image/*" hidden />
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

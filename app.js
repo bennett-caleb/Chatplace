@@ -1,0 +1,726 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
+
+const RANKS = ["Member", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
+const SHOP_CATEGORIES = ["All", "Tags", "Name colors", "Name effects", "Extras"];
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[char]));
+const rankClass = (rank) => String(rank || "Member").toLowerCase().replace(/[^a-z]+/g, "-");
+const rankLevel = (rank) => RANKS.indexOf(rank);
+const rankLabel = (rank) => `<span class="rank-tag ${rankClass(rank)}">${escapeHTML(String(rank || "Member").toUpperCase())}</span>`;
+
+let db;
+let session;
+let profile;
+let profiles = [];
+let channels = [];
+let applications = [];
+let messages = [];
+let shopItems = [];
+let inventory = [];
+let memberInventories = [];
+let moderationActions = [];
+let presenceUsers = [];
+let currentChannel = "general";
+let activeView = "chat";
+let selectedShopCategory = "All";
+let leaderboardFilter = "All members";
+let staffTab = "Members";
+let authMode = "login";
+let authMessage = "";
+let messageSubscription;
+let presenceSubscription;
+let pendingLoad = false;
+
+const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
+const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
+
+function toast(message) {
+  const element = document.createElement("div");
+  element.className = "toast";
+  element.textContent = message;
+  $("#toast-region").append(element);
+  window.setTimeout(() => element.remove(), 3500);
+}
+
+function showError(error, fallback) {
+  console.error(fallback, error);
+  toast(error?.message || fallback);
+}
+
+function avatar(user, extra = "") {
+  const username = user?.username || "??";
+  const initials = username.slice(0, 2).toUpperCase();
+  const palette = ["#765ba8", "#a45c73", "#407d85", "#a56a45", "#545eaa", "#8051a4", "#5d8747"];
+  const colorIndex = [...username].reduce((sum, character) => sum + character.charCodeAt(0), 0) % palette.length;
+  const image = user?.avatar_url
+    ? `<img src="${escapeHTML(user.avatar_url)}" alt="" />`
+    : escapeHTML(initials);
+  return `<span class="avatar ${extra}" style="background:linear-gradient(140deg,${palette[colorIndex]},#26243b)">${image}</span>`;
+}
+
+function renderAuth(message = authMessage) {
+  $("#app-shell").classList.add("hidden");
+  $("#auth-gate").classList.remove("hidden");
+  const isConfigured = SUPABASE_URL.startsWith("https://")
+    && !SUPABASE_URL.includes("YOUR_PROJECT")
+    && SUPABASE_ANON_KEY
+    && !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE");
+  $("#auth-content").innerHTML = !isConfigured
+    ? `<div class="page-eyebrow">One quick setup step</div><h1 class="page-title">Connect ChatPlace</h1>
+      <p class="page-description">Add your Supabase project URL and publishable key to <code>config.js</code>, then run <code>supabase/schema.sql</code> in your Supabase SQL Editor. Setup instructions are in the README.</p>`
+    : `<div class="page-eyebrow">Your community, your corner</div>
+      <h1 class="page-title">${authMode === "login" ? "Welcome back" : "Find your people"}</h1>
+      <p class="page-description">Chat, share a little, and make yourself at home.</p>
+      <div class="auth-tabs"><button class="filter-chip ${authMode === "login" ? "active" : ""}" data-auth-mode="login">Sign in</button><button class="filter-chip ${authMode === "signup" ? "active" : ""}" data-auth-mode="signup">Create account</button></div>
+      ${message ? `<div class="auth-notice">${escapeHTML(message)}</div>` : ""}
+      <form id="auth-form">
+        ${authMode === "signup" ? `<div class="form-field"><label for="auth-username">Display name</label><input id="auth-username" name="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_ ]+" autocomplete="username" required placeholder="Letters, numbers, spaces, underscores" /></div>` : ""}
+        <div class="form-field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" /></div>
+        <div class="form-field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" minlength="8" autocomplete="${authMode === "login" ? "current-password" : "new-password"}" required placeholder="At least 8 characters" /></div>
+        <button class="primary-button auth-submit" type="submit">${authMode === "login" ? "Sign in to ChatPlace" : "Create your account"}</button>
+      </form>
+      <p class="auth-footnote">Anyone can join with the link. New accounts start as Members.</p>`;
+  $$("[data-auth-mode]").forEach((button) => button.addEventListener("click", () => {
+    authMode = button.dataset.authMode;
+    authMessage = "";
+    renderAuth();
+  }));
+  $("#auth-form")?.addEventListener("submit", authenticate);
+}
+
+async function authenticate(event) {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const email = String(form.get("email") || "").trim();
+  const password = String(form.get("password") || "");
+  const submit = $(".auth-submit");
+  submit.disabled = true;
+  submit.textContent = "Please wait…";
+  try {
+    if (authMode === "signup") {
+      const username = String(form.get("username") || "").trim();
+      const { data, error } = await db.auth.signUp({
+        email,
+        password,
+        options: { data: { username }, emailRedirectTo: window.location.origin },
+      });
+      if (error) throw error;
+      if (!data.session) {
+        authMessage = "Account created. Check your email to confirm the address, then sign in.";
+        authMode = "login";
+        renderAuth();
+      } else {
+        authMessage = "Your account is ready.";
+      }
+    } else {
+      const { error } = await db.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+    }
+  } catch (error) {
+    showError(error, "Could not authenticate.");
+    authMessage = error.message || "Could not authenticate.";
+    renderAuth();
+  } finally {
+    if (submit.isConnected) submit.disabled = false;
+  }
+}
+
+async function logout() {
+  const { error } = await db.auth.signOut();
+  if (error) showError(error, "Could not sign out.");
+}
+
+async function closeRealtime() {
+  if (messageSubscription) {
+    await db.removeChannel(messageSubscription);
+    messageSubscription = null;
+  }
+  if (presenceSubscription) {
+    await db.removeChannel(presenceSubscription);
+    presenceSubscription = null;
+  }
+}
+
+async function onSession(nextSession) {
+  session = nextSession;
+  if (!session) {
+    profile = null;
+    profiles = [];
+    messages = [];
+    await closeRealtime();
+    authMessage = "";
+    renderAuth();
+    return;
+  }
+  if (pendingLoad) return;
+  pendingLoad = true;
+  try {
+    const { data: ownProfile, error } = await db.from("profiles")
+      .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+      .eq("id", session.user.id).single();
+    if (error) throw error;
+    profile = ownProfile;
+    if (profile.status !== "active") {
+      await closeRealtime();
+      $("#app-shell").classList.add("hidden");
+      $("#auth-gate").classList.remove("hidden");
+      $("#auth-content").innerHTML = `<div class="page-eyebrow">Account unavailable</div><h1 class="page-title">You can't join ChatPlace right now</h1><p class="page-description">Your account is ${escapeHTML(profile.status)}. Contact a community administrator if you believe this is a mistake.</p><button class="secondary-button auth-signout" id="blocked-signout">Sign out</button>`;
+      $("#blocked-signout").addEventListener("click", logout);
+      return;
+    }
+    if (activeView === "staff" && !isStaff()) activeView = "chat";
+    $("#auth-gate").classList.add("hidden");
+    $("#app-shell").classList.remove("hidden");
+    await loadCommunity();
+    await subscribePresence();
+    await subscribeMessages();
+    showView(activeView);
+  } catch (error) {
+    showError(error, "Could not load your ChatPlace account.");
+    await db.auth.signOut();
+  } finally {
+    pendingLoad = false;
+  }
+}
+
+async function loadCommunity() {
+  const results = await Promise.all([
+    db.from("profiles").select("id,username,avatar_url,rank,status,coins,gems,chatpoints").order("chatpoints", { ascending: false }),
+    db.from("channels").select("slug").order("created_at", { ascending: true }),
+    db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
+    db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
+    db.from("inventory").select("user_id,item_id"),
+    db.from("moderation_actions").select("id,actor_id,target_id,action,reason,created_at,expires_at").order("created_at", { ascending: false }).limit(50),
+  ]);
+  const failed = results.find((result) => result.error);
+  if (failed) throw failed.error;
+  [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
+  memberInventories = results[4].data;
+  inventory = memberInventories.filter((item) => item.user_id === profile.id).map((item) => item.item_id);
+  moderationActions = results[5].data;
+  profile = profiles.find((item) => item.id === session.user.id) || profile;
+  if (!channels.some((channel) => channel.slug === currentChannel)) currentChannel = channels[0]?.slug || "general";
+  renderSidebarChannels();
+  updateWallet();
+}
+
+function renderSidebarChannels() {
+  $(".channel-list").innerHTML = channels.map((channel) =>
+    `<button class="channel ${channel.slug === currentChannel ? "active" : ""}" data-channel="${escapeHTML(channel.slug)}"><span>#</span> ${escapeHTML(channel.slug)}</button>`
+  ).join("");
+  $$(".channel").forEach((button) => button.addEventListener("click", () => selectChannel(button.dataset.channel)));
+}
+
+function updateWallet() {
+  $("#coin-count").textContent = profile?.coins ?? 0;
+  $("#gem-count").textContent = profile?.gems ?? 0;
+  $("#sidebar-avatar").innerHTML = profile?.avatar_url
+    ? `<img src="${escapeHTML(profile.avatar_url)}" alt="" />`
+    : escapeHTML((profile?.username || "??").slice(0, 2).toUpperCase());
+  $("#sidebar-name").textContent = profile?.username || "Member";
+  $("#sidebar-rank").innerHTML = rankLabel(profile?.rank || "Member");
+  $("#server-online-count").textContent = `${presenceUsers.length} people around`;
+}
+
+function showView(view) {
+  if (view === "staff" && !isStaff()) {
+    toast("The staff room is only available to staff.");
+    return;
+  }
+  activeView = view;
+  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  $("#top-context").textContent = ({
+    chat: `# ${currentChannel}`,
+    leaderboard: "Leaderboard",
+    applications: "Rank applications",
+    shop: "The shop",
+    staff: "Staff room",
+  })[view] || "ChatPlace";
+  $("#rightbar").classList.toggle("hidden", view !== "chat");
+  renderView();
+}
+
+function renderView() {
+  const pendingCount = applications.filter((application) => application.status === "Pending").length;
+  $(".app-count").textContent = pendingCount;
+  $(".app-count").style.display = pendingCount ? "inline-block" : "none";
+  $(".staff-nav").classList.toggle("hidden", !isStaff());
+  const root = $("#view-root");
+  if (activeView === "chat") root.innerHTML = renderChat();
+  else if (activeView === "leaderboard") root.innerHTML = renderLeaderboard();
+  else if (activeView === "applications") root.innerHTML = renderApplications();
+  else if (activeView === "shop") root.innerHTML = renderShop();
+  else if (activeView === "staff") root.innerHTML = renderStaffPage();
+  if (activeView === "chat") renderRightbar();
+  bindViewEvents();
+}
+
+function renderChat() {
+  const channelExists = channels.some((channel) => channel.slug === currentChannel);
+  const query = $("#search-input").value.trim().toLowerCase();
+  const visibleMessages = messages.filter((message) => !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query));
+  return `<section class="chat-layout">
+    <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
+      <div class="chat-head-actions"><button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
+    </div>
+    <div class="messages" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
+      ${visibleMessages.map(renderMessage).join("")}
+      ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}
+    </div>
+    <div class="composer-wrap"><form class="composer" id="message-form"><button type="button" class="attach-button" aria-label="Upload profile picture" title="Update profile picture" id="upload-avatar">＋</button>
+      <textarea id="message-input" rows="1" maxlength="1000" placeholder="Message #${escapeHTML(currentChannel)}" aria-label="Write a message" ${!channelExists ? "disabled" : ""}></textarea>
+      <button type="button" class="emoji-button" aria-label="Add a smile" id="emoji-button">☺</button><button class="send-button" aria-label="Send message" type="submit">↑</button>
+    </form><div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn chatpoints ✦</span></div></div>
+  </section>`;
+}
+
+function renderMessage(message) {
+  const user = message.author;
+  const time = new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const formatted = escapeHTML(message.content).replace(/@([A-Za-z][\w ]{0,24})/g, '<span class="mention">@$1</span>');
+  const ownedItems = memberInventories
+    .filter((entry) => entry.user_id === user.id)
+    .map((entry) => shopItems.find((item) => item.id === entry.item_id))
+    .filter(Boolean);
+  const colorItem = ownedItems.find((item) => item.effect_type === "color");
+  const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
+  const nameEffectClass = nameEffect?.id === "stardust" ? "stardust" : nameEffect?.id === "golden-hour" ? "golden-hour" : "";
+  const nameTag = ownedItems.find((item) => item.effect_type === "tag");
+  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTag ? `<span class="shop-tag">${escapeHTML(nameTag.name)}</span>` : ""}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time></div><div class="message-text">${formatted}</div></div></article>`;
+}
+
+async function loadMessages() {
+  const { data, error } = await db.from("messages")
+    .select("id,channel,author_id,content,created_at,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
+    .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
+  if (error) throw error;
+  messages = data.reverse().map((row) => ({ ...row, author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" } }));
+}
+
+async function subscribeMessages() {
+  if (messageSubscription) await db.removeChannel(messageSubscription);
+  messageSubscription = db.channel(`messages:${currentChannel}`)
+    .on("postgres_changes", {
+      event: "INSERT", schema: "public", table: "messages", filter: `channel=eq.${currentChannel}`,
+    }, async () => {
+      const input = $("#message-input");
+      const draft = input?.value || "";
+      const hadFocus = document.activeElement === input;
+      const messageList = $("#messages-list");
+      const wasNearBottom = messageList && messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+      try {
+        await loadMessages();
+        if (activeView === "chat") {
+          renderView();
+          $("#message-input").value = draft;
+          if (hadFocus) $("#message-input").focus();
+          if (wasNearBottom) $("#messages-list").scrollTop = $("#messages-list").scrollHeight;
+        }
+      } catch (error) {
+        showError(error, "Could not refresh real-time messages.");
+      }
+    })
+    .on("postgres_changes", {
+      event: "UPDATE", schema: "public", table: "profiles",
+    }, (payload) => {
+      const updatedProfile = payload.new;
+      const ownIndex = profiles.findIndex((person) => person.id === updatedProfile.id);
+      if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...updatedProfile };
+      if (updatedProfile.id === profile.id) profile = { ...profile, ...updatedProfile };
+      if (updatedProfile.id !== profile.id && ownIndex < 0 && updatedProfile.status === "active") profiles.push(updatedProfile);
+      if (updatedProfile.status !== "active") profiles = profiles.filter((person) => person.id !== updatedProfile.id || person.id === profile.id);
+      if (updatedProfile.id === profile.id) updateWallet();
+      if (updatedProfile.id === profile.id && profile.status !== "active") {
+        void closeRealtime();
+        $("#app-shell").classList.add("hidden");
+        $("#auth-gate").classList.remove("hidden");
+        $("#auth-content").innerHTML = `<div class="page-eyebrow">Account unavailable</div><h1 class="page-title">You can't join ChatPlace right now</h1><p class="page-description">Your account is ${escapeHTML(profile.status)}. Contact a community administrator if you believe this is a mistake.</p><button class="secondary-button auth-signout" id="blocked-signout">Sign out</button>`;
+        $("#blocked-signout").addEventListener("click", logout);
+        return;
+      }
+      if (updatedProfile.id === profile.id) {
+        if (activeView === "staff" && !isStaff()) activeView = "chat";
+        $(".staff-nav").classList.toggle("hidden", !isStaff());
+      }
+      if (activeView === "chat") renderRightbar();
+      else if (activeView === "staff" || activeView === "leaderboard") renderView();
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Chat connection interrupted. Trying to reconnect…");
+    });
+  try {
+    await loadMessages();
+  } catch (error) {
+    showError(error, "Could not load chat messages.");
+  }
+}
+
+async function subscribePresence() {
+  if (presenceSubscription) await db.removeChannel(presenceSubscription);
+  presenceSubscription = db.channel("chatplace-online", { config: { presence: { key: profile.id } } })
+    .on("presence", { event: "sync" }, () => {
+      const state = presenceSubscription.presenceState();
+      const unique = new Map();
+      Object.values(state).flat().forEach((person) => unique.set(person.user_id, person));
+      presenceUsers = [...unique.values()];
+      updateWallet();
+      if (activeView === "chat") {
+        renderRightbar();
+        const memberButton = $("[data-chat-action='members']");
+        if (memberButton) memberButton.textContent = `♙ ${presenceUsers.length} online`;
+      }
+    })
+    .subscribe(async (status) => {
+      if (status === "SUBSCRIBED") {
+        const { error } = await presenceSubscription.track({
+          user_id: profile.id, username: profile.username, rank: profile.rank, avatar_url: profile.avatar_url,
+        });
+        if (error) showError(error, "Could not update online status.");
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        toast("Could not update your online status.");
+      }
+    });
+}
+
+function renderRightbar() {
+  const online = presenceUsers.slice(0, 7);
+  const leaders = [...profiles].filter((person) => person.status === "active").sort((a, b) => b.chatpoints - a.chatpoints).slice(0, 5);
+  $("#rightbar").innerHTML = `<section class="right-section"><div class="right-heading"><h3>Here right now</h3><span class="online-count"><i class="online-dot"></i>${presenceUsers.length} online</span></div>
+    ${online.length ? online.map((person) => `<div class="online-person">${avatar(person)}<div class="person-info"><strong>${escapeHTML(person.username)}</strong><small>${person.user_id === profile.id ? "You're here" : "Hanging out"}</small></div><span class="person-status">●</span></div>`).join("") : '<p class="empty-side">You are the first one here. Say hi!</p>'}</section>
+    <div class="right-divider"></div>
+    <section class="right-section"><div class="right-heading"><h3>Community stars</h3><button data-open-view="leaderboard">See all →</button></div>
+    ${leaders.map((person, index) => `<div class="leader-row"><span class="leader-rank">${String(index + 1).padStart(2, "0")}</span>${avatar(person)}<div class="leader-details"><strong>${escapeHTML(person.username)}</strong><small>${person.chatpoints.toLocaleString()} chatpoints</small></div><span class="leader-score">✦</span></div>`).join("")}</section>
+    <div class="welcome-card"><span class="welcome-icon">✦</span><strong>Good vibes live here.</strong><p>Be kind, be curious, and give everyone room to be themselves. Welcome to ChatPlace.</p></div>`;
+}
+
+function renderLeaderboard() {
+  const people = profiles.filter((person) => person.status === "active")
+    .filter((person) => leaderboardFilter === "All members" || (leaderboardFilter === "Staff" ? rankLevel(person.rank) >= 3 : person.rank === "VIP"))
+    .sort((a, b) => b.chatpoints - a.chatpoints);
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">Community leaderboard</h1><p class="page-description">The people making ChatPlace feel like home. Earn chatpoints by joining the conversation.</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
+    <div class="filter-row">${["All members", "Staff", "VIP"].map((filter) => `<button class="filter-chip ${leaderboardFilter === filter ? "active" : ""}" data-leader-filter="${filter}">${filter}</button>`).join("")}</div>
+    <div class="leaderboard-card"><div class="leaderboard-head"><span>RANK</span><span>MEMBER</span><span>COMMUNITY RANK</span><span>CHATPOINTS</span></div>
+    ${people.map((person, index) => `<div class="leaderboard-item ${person.id === profile.id ? "current-user" : ""}"><span class="table-rank">${String(index + 1).padStart(2, "0")}</span><div class="leader-person">${avatar(person)}<strong>${escapeHTML(person.username)}${person.id === profile.id ? " (you)" : ""}</strong></div><span>${rankLabel(person.rank)}</span><strong class="leader-points">✦ ${person.chatpoints.toLocaleString()}</strong></div>`).join("")}
+    ${people.length ? "" : '<div class="empty-state">No members in this group yet.</div>'}</div></section>`;
+}
+
+function renderApplications() {
+  const ownApplication = applications.some((application) => application.applicant_id === profile.id && application.status === "Pending");
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Grow with us</div><h1 class="page-title">Rank applications</h1><p class="page-description">Want to help make this community even better? Tell us what you'd bring to the team.</p></div><button class="primary-button" data-action="apply" ${ownApplication ? "disabled" : ""}>${ownApplication ? "Application pending" : "＋ Apply for a rank"}</button></div>
+    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>VIP · Moderator · Manager · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
+    <div class="application-list">${applications.length ? applications.map(renderApplication).join("") : '<div class="empty-state">No applications yet. Ready to take the first step?</div>'}</div></section>`;
+}
+
+function renderApplication(application) {
+  const applicant = profiles.find((person) => person.id === application.applicant_id) || { username: "Member", rank: "Member" };
+  const reviewerActions = application.status === "Pending" && canApprove() && application.applicant_id !== profile.id
+    ? `<div class="application-actions"><button class="primary-button" data-approve="${application.id}">Approve ${escapeHTML(application.desired_rank)}</button><button class="reject-button" data-reject="${application.id}">Decline</button></div>`
+    : "";
+  return `<article class="application-card"><div class="application-card-head">${avatar(applicant)}<div class="application-person"><strong>${escapeHTML(applicant.username)} · ${escapeHTML(application.desired_rank)}</strong><small>Applied ${escapeHTML(new Date(application.created_at).toLocaleDateString())}</small></div><span class="application-status ${application.status === "Pending" ? "pending" : ""}">${escapeHTML(application.status)}</span></div><p class="application-answer">${escapeHTML(application.answer)}</p>${reviewerActions}</article>`;
+}
+
+function renderShop() {
+  const items = shopItems.filter((item) => selectedShopCategory === "All" || item.category === selectedShopCategory);
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Earn chatpoints just by being part of the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span><span class="balance-chip">✦ ${profile.chatpoints}</span></div></div>
+    <div class="shop-tabs">${SHOP_CATEGORIES.map((category) => `<button class="filter-chip ${selectedShopCategory === category ? "active" : ""}" data-shop-category="${category}">${category}</button>`).join("")}</div>
+    <div class="shop-grid">${items.map((item) => {
+      const owned = inventory.includes(item.id);
+      const currency = item.currency === "gems" ? "◆" : item.currency === "chatpoints" ? "✦" : "●";
+      return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span><button class="buy-button ${owned ? "owned" : ""}" data-buy="${escapeHTML(item.id)}" ${owned ? "disabled" : ""}>${owned ? "Owned" : "Get item"}</button></div></article>`;
+    }).join("")}</div></section>`;
+}
+
+function renderStaff() {
+  if (staffTab === "Commands") return `<div class="command-list">
+    <div class="command-row"><code>/help</code><span>Show commands available to your rank.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/me &lt;action&gt;</code><span>Share an action in the chat.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/rankapp</code><span>Open the rank application form.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/staffnotice &lt;message&gt;</code><span>Post a staff notice to the current channel.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/announce &lt;message&gt;</code><span>Post a community announcement.</span><small>Manager+</small></div>
+  </div>`;
+  if (staffTab === "Logs") return `<div class="application-list">${moderationActions.length ? moderationActions.map((action) => {
+    const actor = profiles.find((person) => person.id === action.actor_id)?.username || "Staff";
+    const target = profiles.find((person) => person.id === action.target_id)?.username || "Member";
+    const pastTense = { warn: "warned", mute: "muted", ban: "banned", terminate: "terminated" }[action.action] || action.action;
+    return `<article class="application-card"><div class="application-card-head"><div class="application-person"><strong>${escapeHTML(actor)} ${pastTense} ${escapeHTML(target)}</strong><small>${escapeHTML(new Date(action.created_at).toLocaleString())}</small></div></div><p class="application-answer">${escapeHTML(action.reason)}</p></article>`;
+  }).join("") : '<div class="empty-state">No moderation actions yet.</div>'}</div>`;
+  const people = profiles.filter((person) => person.id !== profile.id && (staffTab === "Members" ? true : person.rank === staffTab));
+  return `<div class="staff-grid">${people.length ? people.map((person) => `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}</div></article>`).join("") : '<div class="empty-state">No members in this rank.</div>'}</div>`;
+}
+
+function renderStaffPage() {
+  const pending = applications.filter((application) => application.status === "Pending").length;
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div>
+    <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions.</div>
+    <div class="staff-tabs">${["Members", "VIP", "Moderator", "Manager", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+    ${renderStaff()}</section>`;
+}
+
+function bindViewEvents() {
+  $("#message-form")?.addEventListener("submit", sendMessage);
+  $("#message-input")?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("#message-form").requestSubmit();
+    }
+  });
+  $("#upload-avatar")?.addEventListener("click", () => $("#avatar-upload").click());
+  $("#emoji-button")?.addEventListener("click", () => {
+    const input = $("#message-input");
+    input.value += " 🙂";
+    input.focus();
+  });
+  $$("[data-open-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.openView)));
+  $$("[data-chat-action]").forEach((button) => button.addEventListener("click", async () => {
+    if (button.dataset.chatAction === "invite") {
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        toast("ChatPlace link copied. Anyone can sign up from it.");
+      } catch (error) {
+        showError(error, `Share this link: ${window.location.href}`);
+      }
+    } else toast(`${presenceUsers.length} members are online.`);
+  }));
+  $$("[data-action='apply']").forEach((button) => button.addEventListener("click", openApplicationForm));
+  $$("[data-leader-filter]").forEach((button) => button.addEventListener("click", () => { leaderboardFilter = button.dataset.leaderFilter; renderView(); }));
+  $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
+  $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
+  $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", () => { staffTab = button.dataset.staffTab; renderView(); }));
+  $$("[data-moderate]").forEach((button) => button.addEventListener("click", () => moderate(button.dataset.user, button.dataset.moderate)));
+  $$("[data-approve]").forEach((button) => button.addEventListener("click", () => reviewApplication(button.dataset.approve, true)));
+  $$("[data-reject]").forEach((button) => button.addEventListener("click", () => reviewApplication(button.dataset.reject, false)));
+}
+
+async function refreshCommunityAndView() {
+  await loadCommunity();
+  if (activeView === "chat") await loadMessages();
+  renderView();
+}
+
+async function sendMessage(event) {
+  event.preventDefault();
+  const input = $("#message-input");
+  const content = input.value.trim();
+  if (!content) return;
+  if (content.startsWith("/")) {
+    input.value = "";
+    return runCommand(content);
+  }
+  const { error } = await db.from("messages").insert({
+    channel: currentChannel, author_id: profile.id, content,
+  });
+  if (error) return showError(error, "Message was not sent.");
+  input.value = "";
+  input.focus();
+  try {
+    await loadMessages();
+    renderView();
+    $("#messages-list").scrollTop = $("#messages-list").scrollHeight;
+  } catch (refreshError) {
+    showError(refreshError, "Message sent, but the chat could not refresh.");
+  }
+}
+
+async function runCommand(raw) {
+  const [command, ...args] = raw.trim().split(/\s+/);
+  if (command === "/help") {
+    toast(isStaff() ? "Commands: /me, /rankapp, /staffnotice (Moderator+), /announce (Manager+)." : "Commands: /me and /rankapp.");
+    return;
+  }
+  if (command === "/rankapp") return openApplicationForm();
+  let content;
+  if (command === "/me") {
+    if (!args.length) return toast("Try /me waves hello");
+    content = `* ${profile.username} ${args.join(" ")}`;
+  } else if (command === "/announce") {
+    if (!canApprove()) return toast("That command is for Managers and above.");
+    if (!args.length) return toast("Try /announce followed by your message.");
+    content = `📣 Announcement — ${args.join(" ")}`;
+  } else if (command === "/staffnotice") {
+    if (!isStaff()) return toast("That command is for Moderators and above.");
+    if (!args.length) return toast("Try /staffnotice followed by your message.");
+    content = `🛡 Staff notice — ${args.join(" ")}`;
+  } else {
+    return toast("Unknown command. Try /help.");
+  }
+  const { error } = await db.from("messages").insert({ channel: currentChannel, author_id: profile.id, content });
+  if (error) return showError(error, "Command could not be posted.");
+  try { await loadMessages(); renderView(); } catch (refreshError) { showError(refreshError, "Command posted but chat could not refresh."); }
+}
+
+function openApplicationForm() {
+  if (applications.some((application) => application.applicant_id === profile.id && application.status === "Pending")) {
+    return toast("You already have a pending rank application.");
+  }
+  const rankOptions = ["VIP", "Moderator", "Manager", "Co-Founder"]
+    .filter((rank) => rankLevel(rank) > rankLevel(profile.rank))
+    .map((rank) => `<option>${rank}</option>`).join("");
+  if (!rankOptions) return toast("You are already at the highest rank.");
+  const modal = showModal("Apply for a rank", `<p class="page-description">A Manager or above will review your application. Only an approved application can change your rank.</p>
+    <form id="application-form"><div class="form-field"><label for="application-rank">Rank you'd like to apply for</label><select id="application-rank">${rankOptions}</select></div>
+    <div class="form-field"><label for="application-answer">Why would you be a good fit?</label><textarea id="application-answer" maxlength="600" required placeholder="Tell us what you'd bring to the community..."></textarea></div>
+    <div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button class="primary-button" type="submit">Send application</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#application-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const answer = $("#application-answer", modal).value.trim();
+    if (answer.length < 10) return toast("Please add a little more detail to your application.");
+    const { error } = await db.from("rank_applications").insert({
+      applicant_id: profile.id, desired_rank: $("#application-rank", modal).value, answer,
+    });
+    if (error) return showError(error, "Could not send your application.");
+    modal.close();
+    try { await refreshCommunityAndView(); toast("Your application has been sent."); }
+    catch (refreshError) { showError(refreshError, "Application sent, but the list could not refresh."); }
+  });
+}
+
+async function reviewApplication(id, approve) {
+  if (!canApprove()) return toast("Only Managers and above can review applications.");
+  const { error } = await db.rpc(approve ? "approve_rank_application" : "review_rank_application", approve
+    ? { application_id: id }
+    : { application_id: id, decision: "Declined" });
+  if (error) return showError(error, "Could not review this application.");
+  try {
+    await refreshCommunityAndView();
+    toast(approve ? "Application approved and rank updated." : "Application declined.");
+  } catch (refreshError) { showError(refreshError, "Application reviewed, but the staff view could not refresh."); }
+}
+
+async function purchaseItem(itemId) {
+  const { error } = await db.rpc("purchase_shop_item", { item_id: itemId });
+  if (error) return showError(error, "Could not purchase this item.");
+  try {
+    await refreshCommunityAndView();
+    toast("Item added to your collection!");
+  } catch (refreshError) { showError(refreshError, "Purchase completed, but the shop could not refresh."); }
+}
+
+async function moderate(targetId, action) {
+  const target = profiles.find((person) => person.id === targetId);
+  if (!target) return toast("This member is no longer available.");
+  const modal = showModal(`${action[0].toUpperCase()}${action.slice(1)} member`, `<p class="page-description">This action affects ${escapeHTML(target.username)}. Staff can only moderate members below their own rank.</p>
+    <form id="moderation-form"><div class="form-field"><label for="moderation-reason">Reason</label><textarea id="moderation-reason" maxlength="300" required placeholder="Community guidelines..."></textarea></div><div class="modal-footer"><button class="secondary-button modal-cancel" type="button">Cancel</button><button class="${action === "warn" ? "primary-button" : "danger-button"}" type="submit">Confirm ${action}</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#moderation-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const reason = $("#moderation-reason", modal).value.trim();
+    const { error } = await db.rpc("moderate_member", {
+      target_user_id: targetId, action_name: action, action_reason: reason,
+    });
+    if (error) return showError(error, "Moderation action could not be completed.");
+    modal.close();
+    try {
+      await refreshCommunityAndView();
+      moderationActions = (await db.from("moderation_actions").select("id,actor_id,target_id,action,reason,created_at,expires_at").order("created_at", { ascending: false }).limit(50)).data;
+      renderView();
+      toast(`${target.username} has been ${{ warn: "warned", mute: "muted", ban: "banned", terminate: "terminated" }[action]}.`);
+    } catch (refreshError) { showError(refreshError, "Action completed, but staff records could not refresh."); }
+  });
+}
+
+function showModal(title, body, description = "") {
+  const modal = $("#modal");
+  modal.innerHTML = `<div class="modal-content"><div class="modal-header"><div><h2>${title}</h2><p>${description}</p></div><button class="modal-close" aria-label="Close">×</button></div>${body}</div>`;
+  modal.showModal();
+  $(".modal-close", modal).addEventListener("click", () => modal.close());
+  modal.addEventListener("click", (event) => { if (event.target === modal) modal.close(); }, { once: true });
+  return modal;
+}
+
+function bindGlobalEvents() {
+  $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
+  $("#add-channel").addEventListener("click", async () => {
+    const name = window.prompt("Choose a channel name (letters, numbers, hyphens):");
+    if (!name) return;
+    const slug = name.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 24);
+    if (!slug) return toast("Choose a valid channel name.");
+    const { error } = await db.rpc("create_channel", { channel_slug: slug });
+    if (error) return showError(error, "Could not create channel.");
+    try { await loadCommunity(); renderView(); toast(`#${slug} is ready.`); }
+    catch (loadError) { showError(loadError, "Channel created, but the channel list could not refresh."); }
+  });
+  $("#profile-button").addEventListener("click", () => {
+    const modal = showModal("Your profile", `<div class="profile-panel">${avatar(profile)}<div class="application-person"><strong>${escapeHTML(profile.username)}</strong><small>${rankLabel(profile.rank)}</small></div></div>
+      <div class="profile-actions"><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`);
+    $("#change-avatar", modal).addEventListener("click", () => { modal.close(); $("#avatar-upload").click(); });
+    $("#sign-out", modal).addEventListener("click", logout);
+  });
+  $("#avatar-upload").addEventListener("change", uploadAvatar);
+  $("#wallet-open").addEventListener("click", () => showView("shop"));
+  $("#search-input").addEventListener("input", () => { if (activeView === "chat") renderView(); });
+  document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault(); $("#search-input").focus();
+    }
+    if (event.key === "Escape" && $("#modal").open) $("#modal").close();
+  });
+}
+
+async function uploadAvatar(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  if (!file.type.startsWith("image/")) return toast("Choose an image file.");
+  if (file.size > 2 * 1024 * 1024) return toast("Profile pictures must be smaller than 2 MB.");
+  const extension = file.type.split("/")[1].replace("jpeg", "jpg");
+  const path = `${profile.id}/${crypto.randomUUID()}.${extension}`;
+  const { error: uploadError } = await db.storage.from("avatars").upload(path, file, { contentType: file.type, cacheControl: "3600" });
+  if (uploadError) return showError(uploadError, "Could not upload profile picture.");
+  const { data: publicUrl } = db.storage.from("avatars").getPublicUrl(path);
+  const previousUrl = profile.avatar_url;
+  const { data, error } = await db.from("profiles").update({ avatar_url: publicUrl.publicUrl })
+    .eq("id", profile.id).select("id,username,avatar_url,rank,status,coins,gems,chatpoints").single();
+  if (error) return showError(error, "Could not update your profile picture.");
+  profile = data;
+  const index = profiles.findIndex((person) => person.id === profile.id);
+  if (index >= 0) profiles[index] = profile;
+  if (previousUrl?.includes("/avatars/")) {
+    const previousPath = decodeURIComponent(previousUrl.split("/avatars/")[1].split("?")[0]);
+    const { error: cleanupError } = await db.storage.from("avatars").remove([previousPath]);
+    if (cleanupError) console.warn("Old avatar cleanup failed.", cleanupError);
+  }
+  updateWallet(); renderView(); toast("Profile picture updated.");
+}
+
+async function selectChannel(channel) {
+  currentChannel = channel;
+  $("#search-input").value = "";
+  renderSidebarChannels();
+  $("#top-context").textContent = `# ${currentChannel}`;
+  try {
+    await subscribeMessages();
+    showView("chat");
+  } catch (error) { showError(error, "Could not open this channel."); }
+}
+
+function start() {
+  const configured = SUPABASE_URL.startsWith("https://")
+    && !SUPABASE_URL.includes("YOUR_PROJECT")
+    && SUPABASE_ANON_KEY
+    && !SUPABASE_ANON_KEY.includes("YOUR_SUPABASE");
+  if (!configured) {
+    renderAuth();
+    return;
+  }
+  db = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    realtime: { params: { eventsPerSecond: 5 } },
+  });
+  bindGlobalEvents();
+  renderAuth();
+  db.auth.onAuthStateChange((_event, nextSession) => {
+    queueMicrotask(() => onSession(nextSession));
+  });
+  db.auth.getSession().then(({ data, error }) => {
+    if (error) return showError(error, "Could not restore your sign-in.");
+    if (data.session) onSession(data.session);
+    else renderAuth();
+  }).catch((error) => showError(error, "Could not connect to ChatPlace."));
+}
+
+start();
