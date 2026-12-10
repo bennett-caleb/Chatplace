@@ -106,7 +106,7 @@ async function authenticate(event) {
       const { data, error } = await db.auth.signUp({
         email,
         password,
-        options: { data: { username }, emailRedirectTo: window.location.origin },
+        options: { data: { username }, emailRedirectTo: new URL(".", window.location.href).href },
       });
       if (error) throw error;
       if (!data.session) {
