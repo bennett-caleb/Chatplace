@@ -53,6 +53,8 @@ let authMessage = "";
 let authUsername = "";
 let messageSubscription;
 let presenceSubscription;
+let notificationSubscription;
+let notifications = [];
 let pendingLoad = false;
 
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
@@ -202,6 +204,10 @@ async function closeRealtime() {
     await db.removeChannel(presenceSubscription);
     presenceSubscription = null;
   }
+  if (notificationSubscription) {
+    await db.removeChannel(notificationSubscription);
+    notificationSubscription = null;
+  }
 }
 
 async function onSession(nextSession) {
@@ -210,12 +216,16 @@ async function onSession(nextSession) {
     profile = null;
     profiles = [];
     messages = [];
+    notifications = [];
+    updateNotificationsBadge();
     await closeRealtime();
     authMessage = "";
     renderAuth();
     return;
   }
   if (pendingLoad) return;
+  notifications = [];
+  updateNotificationsBadge();
   pendingLoad = true;
   try {
     const { data: ownProfile, error } = await db.from("profiles")
@@ -246,6 +256,12 @@ async function onSession(nextSession) {
     await loadCommunity();
     await subscribePresence();
     await subscribeMessages();
+    try {
+      await loadNotifications();
+      await subscribeNotifications();
+    } catch (notificationError) {
+      showError(notificationError, "Could not load notifications.");
+    }
     showView(activeView);
   } catch (error) {
     showError(error, "Could not load your ChatPlace account.");
@@ -274,6 +290,63 @@ async function loadCommunity() {
   if (!channels.some((channel) => channel.slug === currentChannel)) currentChannel = channels[0]?.slug || "general";
   renderSidebarChannels();
   updateWallet();
+}
+
+async function loadNotifications() {
+  const { data, error } = await db.from("notifications")
+    .select("id,event_type,message,created_at,read_at")
+    .eq("recipient_id", profile.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  notifications = data;
+  updateNotificationsBadge();
+}
+
+function updateNotificationsBadge() {
+  const badge = $("#notification-count");
+  if (!badge) return;
+  const unread = notifications.filter((notification) => !notification.read_at).length;
+  badge.textContent = unread > 9 ? "9+" : String(unread);
+  badge.classList.toggle("hidden", unread === 0);
+  $("#notification-button")?.setAttribute("aria-label", unread ? `Notifications, ${unread} unread` : "Notifications");
+}
+
+async function subscribeNotifications() {
+  if (notificationSubscription) await db.removeChannel(notificationSubscription);
+  notificationSubscription = db.channel(`notifications:${profile.id}`)
+    .on("postgres_changes", {
+      event: "INSERT", schema: "public", table: "notifications", filter: `recipient_id=eq.${profile.id}`,
+    }, (payload) => {
+      notifications = [payload.new, ...notifications].slice(0, 50);
+      updateNotificationsBadge();
+      toast(`New notification: ${payload.new.message}`);
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Notifications could not connect in real time.");
+    });
+}
+
+async function openNotifications() {
+  try {
+    await loadNotifications();
+    const body = notifications.length
+      ? `<div class="notification-list">${notifications.map((notification) => `<article class="notification-item ${notification.read_at ? "" : "unread"}"><strong>${escapeHTML(notification.message)}</strong><time>${escapeHTML(new Date(notification.created_at).toLocaleString())}</time></article>`).join("")}</div>`
+      : '<div class="empty-state">You’re all caught up.</div>';
+    const modal = showModal("Notifications", body, "Private updates about your account and community activity.");
+    if (notifications.some((notification) => !notification.read_at)) {
+      const { error } = await db.rpc("mark_notifications_read");
+      if (error) {
+        showError(error, "Could not mark notifications as read.");
+        return;
+      }
+      notifications = notifications.map((notification) => ({ ...notification, read_at: notification.read_at || new Date().toISOString() }));
+      updateNotificationsBadge();
+    }
+    return modal;
+  } catch (error) {
+    showError(error, "Could not load notifications.");
+  }
 }
 
 function renderSidebarChannels() {
@@ -378,7 +451,12 @@ function renderMessage(message) {
   const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
   const nameEffectClass = nameEffect?.id === "stardust" ? "stardust" : nameEffect?.id === "golden-hour" ? "golden-hour" : "";
   const nameTags = ownedItems.filter((item) => item.effect_type === "tag").slice(0, 3);
-  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time></div><div class="message-text">${formatted}</div></div></article>`;
+  const canDelete = message.author_id === profile.id
+    || (isStaff() && rankLevel(profile.rank) > rankLevel(user.rank || "Member"));
+  const deleteButton = canDelete
+    ? `<button class="message-delete" data-delete-message="${message.id}" aria-label="Delete message" title="Delete message">Delete</button>`
+    : "";
+  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}</div><div class="message-text">${formatted}</div></div></article>`;
 }
 
 async function loadMessages() {
@@ -410,6 +488,16 @@ async function subscribeMessages() {
         }
       } catch (error) {
         showError(error, "Could not refresh real-time messages.");
+      }
+    })
+    .on("postgres_changes", {
+      event: "DELETE", schema: "public", table: "messages",
+    }, async () => {
+      try {
+        await loadMessages();
+        if (activeView === "chat") renderView();
+      } catch (error) {
+        showError(error, "Could not refresh messages after a deletion.");
       }
     })
     .on("postgres_changes", {
@@ -646,6 +734,10 @@ function renderTycoon() {
     { key: "luck", level: tycoonStatus.luck_level, cost: tycoonStatus.luck_upgrade_cost, max: 20, icon: "🍀", title: "Lucky charm", text: `Add ${tycoonStatus.luck_bonus}% to your boss win chance.`, action: "luck" },
     { key: "reward", level: tycoonStatus.reward_level, cost: tycoonStatus.reward_upgrade_cost, max: 20, icon: "💰", title: "Bounty boost", text: `Increase boss coin rewards by ${tycoonStatus.reward_bonus}%.`, action: "reward" },
   ];
+  const businesses = tycoonStatus.businesses || [];
+  const businessCatalog = businesses.length
+    ? `<div class="business-grid">${businesses.map((business) => `<article class="business-tile"><span class="business-icon">${escapeHTML(business.icon)}</span><div class="business-details"><strong>${escapeHTML(business.name)}</strong><small>${business.income_per_second.toLocaleString()} coins / sec · Owned: ${business.owned}</small></div><button class="business-buy" data-business-buy="${escapeHTML(business.id)}" ${business.owned >= 100 || profile.coins < business.next_cost ? "disabled" : ""}>${business.owned >= 100 ? "Maxed" : `● ${business.next_cost.toLocaleString()}`}</button></article>`).join("")}</div>`
+    : '<div class="empty-state">Run community-interactions.sql to unlock the 50 businesses.</div>';
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Earn coins every second, level up, upgrade your damage, and challenge bosses.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
     <article class="tycoon-level-card"><div><span class="level-pill">LEVEL ${tycoonStatus.level}</span><span class="title-pill">${escapeHTML(tycoonStatus.title)}</span><strong class="tycoon-xp-label">${tycoonStatus.level >= 100 ? "Max level" : `${tycoonStatus.experience} / ${xpToNext} XP`}</strong></div><div class="xp-track"><span style="width:${xpProgress}%"></span></div></article>
     <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · 40 tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades</button></div>
@@ -656,6 +748,7 @@ function renderTycoon() {
       </div>
       <div class="application-tip tycoon-tip"><strong>Boss path</strong>Defeat bosses to earn coins and XP. Every three victories unlocks the next tier, up to 40. Prepare with upgrades before each fight.</div>
     ` : `<div class="tycoon-grid upgrade-grid">${upgrades.map((upgrade) => `<article class="tycoon-card upgrade-card"><div class="tycoon-art">${upgrade.icon}</div><div class="page-eyebrow">LEVEL ${upgrade.level} / ${upgrade.max}</div><h2>${upgrade.title}</h2><p>${upgrade.text}</p><button class="secondary-button" data-tycoon-action="${upgrade.action}" ${upgrade.level >= upgrade.max || profile.coins < upgrade.cost ? "disabled" : ""}>${upgrade.level >= upgrade.max ? "Max level" : `Upgrade · ● ${upgrade.cost.toLocaleString()}`}</button></article>`).join("")}</div>
+      <section class="business-catalog"><div class="page-heading-row"><div><div class="page-eyebrow">BUILD YOUR EMPIRE</div><h2>50 Money Makers</h2><p class="page-description">Buy businesses with coins. Each one adds passive coins per second.</p></div></div>${businessCatalog}</section>
       <section class="mining-coming-soon"><div class="mining-icon">⛏</div><div><span class="page-eyebrow">COMING SOON</span><h2>Mining</h2><p>Dig for rare finds, discover new materials, and power up your Tycoon empire.</p></div><span class="coming-soon-pill">IN DEVELOPMENT</span></section>
     `}
     <div class="application-tip tycoon-tip"><strong>Level up and show off</strong>Earn XP from your business and boss fights. Unlock titles like Shop Owner, Tycoon, Boss Breaker, and Coin Legend.</div>
@@ -737,7 +830,7 @@ function selectSolitaireCard(source, index, pileIndex) {
   const isSameSourcePile = solitaireSelection?.source === source
     && (source === "waste" || solitaireSelection.pile === pileIndex);
   if (solitaireSelection && !isSameSourcePile) {
-    if (moveSolitaireSelection(source, pileIndex)) {
+    if (moveSolitaireSelection(source, pileIndex, index)) {
       renderView();
       return;
     }
@@ -767,7 +860,7 @@ function selectedSolitaireCards() {
   return solitaireGame.tableau[solitaireSelection.pile].slice(solitaireSelection.index);
 }
 
-function moveSolitaireSelection(destination, pileIndex) {
+function moveSolitaireSelection(destination, pileIndex, targetIndex = null) {
   const selected = selectedSolitaireCards();
   if (!selected.length) return false;
   const movingCard = selected[0];
@@ -779,7 +872,8 @@ function moveSolitaireSelection(destination, pileIndex) {
     foundation.push(takeSolitaireSelection()[0]);
   } else if (destination === "tableau") {
     const targetPile = solitaireGame.tableau[pileIndex];
-    const target = targetPile.at(-1);
+    if (targetIndex !== null && targetIndex !== targetPile.length - 1) return false;
+    const target = targetIndex === null ? targetPile.at(-1) : targetPile[targetIndex];
     if (target && !target.faceUp) return false;
     if (target ? !canStackOn(movingCard, target) : movingCard.rank !== "K") return false;
     targetPile.push(...takeSolitaireSelection());
@@ -919,6 +1013,19 @@ async function runTycoonAction(action) {
     }
 }
 
+async function buyTycoonBusiness(businessId) {
+  const { error } = await db.rpc("buy_tycoon_business", { business_key: businessId });
+  if (error) return showError(error, "Business purchase could not be completed.");
+  toast("Business bought! Its income is now earning coins per second.");
+  try {
+    await loadCommunity();
+    await loadTycoonStatus();
+    renderView();
+  } catch (refreshError) {
+    showError(refreshError, "Business bought, but the display could not refresh.");
+  }
+}
+
 function renderStaff() {
   if (staffTab === "Commands") return `<div class="command-list">
     <div class="command-row"><code>/help</code><span>Show commands available to your rank.</span><small>Everyone</small></div>
@@ -958,6 +1065,7 @@ function renderStaffPage() {
 
 function bindViewEvents() {
   $("#message-form")?.addEventListener("submit", sendMessage);
+  $$("[data-delete-message]").forEach((button) => button.addEventListener("click", () => deleteChatMessage(button.dataset.deleteMessage)));
   $("#message-input")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -990,6 +1098,7 @@ function bindViewEvents() {
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
+  $$("[data-business-buy]").forEach((button) => button.addEventListener("click", () => buyTycoonBusiness(button.dataset.businessBuy)));
   $$("[data-tycoon-tab]").forEach((button) => button.addEventListener("click", () => {
     tycoonTab = button.dataset.tycoonTab;
     renderView();
@@ -1340,6 +1449,7 @@ function showModal(title, body, description = "") {
 
 function bindGlobalEvents() {
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
+  $("#notification-button").addEventListener("click", openNotifications);
   $("#add-channel").addEventListener("click", async () => {
     const name = window.prompt("Choose a channel name (letters, numbers, hyphens):");
     if (!name) return;
@@ -1366,6 +1476,19 @@ function bindGlobalEvents() {
     }
     if (event.key === "Escape" && $("#modal").open) $("#modal").close();
   });
+}
+
+async function deleteChatMessage(messageId) {
+  if (!window.confirm("Delete this message? This cannot be undone.")) return;
+  const { error } = await db.rpc("delete_chat_message", { message_id: Number(messageId) });
+  if (error) return showError(error, "Message could not be deleted.");
+  try {
+    await loadMessages();
+    if (activeView === "chat") renderView();
+    toast("Message deleted.");
+  } catch (refreshError) {
+    showError(refreshError, "Message deleted, but chat could not refresh.");
+  }
 }
 
 async function uploadAvatar(event) {

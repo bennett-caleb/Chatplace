@@ -15,7 +15,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 8. For an existing database, run [`supabase/tycoon-progression.sql`](./supabase/tycoon-progression.sql) after the community and suggestion-board migrations. It adds Tycoon levels, XP, damage upgrades, titles, per-second income, and timed moderation commands while preserving existing accounts and game progress. New projects get these features from `schema.sql`.
 9. For an existing database, run [`supabase/rank-management.sql`](./supabase/rank-management.sql) after the progression migration. It enables the Founder-only rank editor and adds audit records without deleting data. Founders can assign any rank, including Founder, to other active members; self-rank changes are blocked. Do not rerun the older community migration afterward.
 10. Run [`supabase/games-links-tycoon.sql`](./supabase/games-links-tycoon.sql) after the other additive migrations (or after `schema.sql` on a new project). It adds the link board, four Tycoon upgrade paths, and all 40 boss tiers without resetting progress.
-11. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+11. Run [`supabase/community-interactions.sql`](./supabase/community-interactions.sql) after the other migrations. It adds private notifications, secure message deletion, and 50 server-managed Tycoon businesses that earn coins per second. It is safe to run again.
+12. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -56,10 +57,13 @@ Open `http://localhost:8000`.
 - Founders can manually assign any rank, including Founder, to another active member. These changes are logged, and any pending rank application for that member is declined.
 - Active Moderators and higher can warn, mute, ban, or terminate lower-ranked members. Timed mutes can last 1 minute to 7 days and timed bans 1 minute to 30 days; staff can use `/unmute username reason` and `/unban username reason` to lift them early. The chat commands use durations such as `/mute username 30m reason` or `/ban username 2d reason`. Permanent bans and terminations block chat access.
 - Chat writes require an active, unmuted account, are limited to 1 message per second, and award chatpoints in a database trigger.
+- Members can delete their own messages. Moderators and higher can delete messages from lower-ranked members; the database checks these permissions.
+- Private notifications are generated for moderation actions and reviewed rank applications, and are delivered live while members are online.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
 - Tycoon income accrues every second (capped at 5 hours). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes both chatpoints and cash.
 - Tycoon has 40 boss tiers, with separate income, damage, luck, and reward upgrades. Mining is marked as coming soon.
+- Tycoon also has 50 coin-purchased businesses. Business ownership, purchases, and passive income settlement are handled by server-side database functions.
 - Games includes browser-playable Klondike Solitaire. Members can suggest HTTPS game or website links; Managers and above review them before publication.
 - Members can submit suggestions; Managers and above review them and publish updates visible to the community.
 - Profile photos are limited to 2 MB and stored in each member's own avatar folder.

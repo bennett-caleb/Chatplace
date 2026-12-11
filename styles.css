@@ -81,7 +81,7 @@ button { color: inherit; }
 .search-box input { min-width: 0; width: 100%; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 10px; }
 .search-box kbd { white-space: nowrap; border: 1px solid #383944; padding: 2px 4px; border-radius: 4px; font-size: 8px; }
 .icon-button { position: relative; border: 0; background: transparent; color: #a0a0ad; font-size: 19px; cursor: pointer; }
-.notification-button i { position: absolute; width: 5px; height: 5px; background: #fa9b91; right: 3px; top: 3px; border-radius: 50%; }
+.notification-count { position: absolute; min-width: 15px; height: 15px; display: grid; place-items: center; padding: 0 3px; background: #e78387; color: #17151b; border: 1px solid #17151b; border-radius: 10px; right: -7px; top: -5px; font-size: 8px; font-weight: 700; }
 .wallet { display: flex; align-items: center; gap: 6px; height: 31px; padding: 0 9px; background: #1e1f28; border: 1px solid #31323c; border-radius: 8px; color: #d9d8e1; font-size: 10px; cursor: pointer; }
 .wallet-coin { color: #f1c15f; font-size: 12px; }
 .wallet-gem { color: #ae8bff; font-size: 10px; }
@@ -128,6 +128,9 @@ button { color: inherit; }
 .message .avatar { width: 34px; height: 34px; }
 .message-main { min-width: 0; }
 .message-meta { display: flex; align-items: center; gap: 7px; margin: 1px 0 5px; }
+.message-delete { margin-left: auto; border: 0; background: transparent; color: #a7a0b7; font-size: 9px; cursor: pointer; opacity: .65; }
+.message:hover .message-delete, .message-delete:focus-visible { opacity: 1; }
+.message-delete:hover { color: #ff9ea4; }
 .message-meta strong { font-size: 11px; }
 .message-meta time { color: #777986; font-size: 9px; }
 .message-text { color: #ccccd5; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -206,6 +209,21 @@ button { color: inherit; }
 .balance-chip { background: #20212a; border: 1px solid #32333d; border-radius: 7px; padding: 7px 9px; color: #d4d3dd; font-size: 9px; }
 .shop-tabs { display: flex; gap: 7px; border-bottom: 1px solid #2b2c35; padding-bottom: 11px; margin-bottom: 16px; }
 .shop-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
+.business-catalog { margin-top: 24px; }
+.business-catalog h2 { margin: 0; font: 600 18px "Space Grotesk"; }
+.business-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.business-tile { min-width: 0; display: flex; align-items: center; gap: 9px; padding: 10px; border: 1px solid #2d2e37; border-radius: 8px; background: #191a21; }
+.business-icon { flex: 0 0 31px; font-size: 22px; text-align: center; }
+.business-details { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.business-details strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.business-details small { color: var(--muted); font-size: 8px; }
+.business-buy { flex: 0 0 auto; border: 1px solid #48405f; background: #2b2737; color: #d6c9ff; border-radius: 5px; padding: 6px 8px; font-size: 8px; cursor: pointer; }
+.business-buy:disabled { opacity: .55; cursor: not-allowed; }
+.notification-list { display: grid; gap: 8px; }
+.notification-item { display: grid; gap: 6px; padding: 11px; border: 1px solid #30313b; border-radius: 7px; background: #17181f; }
+.notification-item.unread { border-color: #5e4d7b; background: #211e2a; }
+.notification-item strong { font-size: 10px; line-height: 1.5; font-weight: 500; }
+.notification-item time { color: var(--muted); font-size: 8px; }
 .shop-item { padding: 14px; display: flex; min-height: 178px; flex-direction: column; }
 .item-art { height: 67px; display: grid; place-items: center; margin-bottom: 11px; border-radius: 7px; background: radial-gradient(circle at 50% 80%, #353044, #24232d 70%); color: #d9c9ff; font-size: 27px; }
 .item-art.tag-art { color: #95e0c3; }
@@ -285,6 +303,7 @@ button { color: inherit; }
   .page-heading-row { align-items: start; flex-direction: column; }
   .application-intro { grid-template-columns: 1fr; }
   .shop-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .business-grid { grid-template-columns: 1fr; }
   .leaderboard-head, .leaderboard-item { grid-template-columns: 27px minmax(110px, 1fr) 75px; padding: 10px; gap: 6px; }
   .leaderboard-head > :nth-child(3), .leaderboard-item > :nth-child(3) { display: none; }
   .leaderboard-head > :last-child { text-align: right; }
@@ -299,7 +318,6 @@ button { color: inherit; }
   .crumb-server { display: none; }
   .crumb-slash { display: none; }
   .wallet { gap: 4px; padding: 0 6px; }
-  .notification-button { display: none; }
   .shop-grid { grid-template-columns: 1fr; }
   .chat-head-actions button { padding: 6px; }
 }
