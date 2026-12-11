@@ -76,7 +76,7 @@ create table if not exists public.moderation_actions (
   id bigint generated always as identity primary key,
   actor_id uuid not null references public.profiles(id),
   target_id uuid not null references public.profiles(id),
-  action text not null check (action in ('warn', 'mute', 'ban', 'terminate', 'unmute', 'unban')),
+  action text not null check (action in ('warn', 'mute', 'ban', 'terminate', 'unmute', 'unban', 'rank')),
   reason text not null check (char_length(reason) between 1 and 300),
   created_at timestamptz not null default now(),
   expires_at timestamptz
@@ -353,6 +353,42 @@ begin
   update public.rank_applications
     set status = 'Declined', reviewer_id = (select auth.uid())
     where id = application.id;
+end
+$$;
+
+create or replace function public.assign_member_rank(target_user_id uuid, new_rank text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  actor public.profiles%rowtype;
+  target public.profiles%rowtype;
+begin
+  select * into actor from public.profiles where id = (select auth.uid()) for update;
+  if not found or not public.is_current_user_active() or actor.rank <> 'Founder' then
+    raise exception 'Only an active Founder can assign ranks.' using errcode = '42501';
+  end if;
+  if new_rank is null or public.rank_level(new_rank) not between 1 and 9 then
+    raise exception 'Choose a valid ChatPlace rank.';
+  end if;
+  select * into target from public.profiles where id = target_user_id for update;
+  if not found or target.status <> 'active' then
+    raise exception 'Only active members can have their rank changed.';
+  end if;
+  if target.id = actor.id then
+    raise exception 'You cannot change your own rank.';
+  end if;
+  if target.rank = new_rank then
+    raise exception 'This member already has that rank.';
+  end if;
+  update public.profiles set rank = new_rank where id = target.id;
+  update public.rank_applications
+    set status = 'Declined', reviewer_id = actor.id
+    where applicant_id = target.id and status = 'Pending';
+  insert into public.moderation_actions (actor_id, target_id, action, reason)
+    values (actor.id, target.id, 'rank', 'Rank changed from ' || target.rank || ' to ' || new_rank || '.');
 end
 $$;
 
@@ -950,6 +986,7 @@ revoke all on function public.change_username(text) from public, anon;
 revoke all on function public.can_send_message() from public, anon;
 revoke all on function public.approve_rank_application(uuid) from public, anon;
 revoke all on function public.review_rank_application(uuid, text) from public, anon;
+revoke all on function public.assign_member_rank(uuid, text) from public, anon;
 revoke all on function public.moderate_member(uuid, text, text) from public, anon;
 revoke all on function public.moderate_member_for_duration(uuid, text, text, integer) from public, anon;
 revoke all on function public.lift_moderation(uuid, text, text) from public, anon;
@@ -972,6 +1009,7 @@ grant execute on function public.change_username(text) to authenticated;
 grant execute on function public.can_send_message() to authenticated;
 grant execute on function public.approve_rank_application(uuid) to authenticated;
 grant execute on function public.review_rank_application(uuid, text) to authenticated;
+grant execute on function public.assign_member_rank(uuid, text) to authenticated;
 grant execute on function public.moderate_member(uuid, text, text) to authenticated;
 grant execute on function public.moderate_member_for_duration(uuid, text, text, integer) to authenticated;
 grant execute on function public.lift_moderation(uuid, text, text) to authenticated;

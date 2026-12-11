@@ -12,8 +12,9 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 6. For an existing ChatPlace database, run [`supabase/community-expansion.sql`](./supabase/community-expansion.sql) in the SQL Editor. It adds the new rank ladder, Tycoon game, shop tags, and username-change function without deleting accounts or chat data. Do not rerun the destructive username/password migration.
    If username changing was already installed on your database, rerun [`supabase/change-username.sql`](./supabase/change-username.sql) to apply the valid alias domain and case-insensitive comparison; it is safe to run again. Older accounts can still sign in with their existing alias.
 7. For an existing database, also run [`supabase/suggestion-update-boards.sql`](./supabase/suggestion-update-boards.sql). It adds the public suggestion and update boards without deleting data. Members can submit one suggestion every five minutes; Managers and higher can review suggestions and publish updates.
-8. For an existing database, run [`supabase/tycoon-progression.sql`](./supabase/tycoon-progression.sql) after the community and suggestion-board migrations. It adds Tycoon levels, XP, damage upgrades, titles, per-second income, and timed moderation commands while preserving existing accounts and game progress. New projects get these features from `schema.sql`. Run this progression migration last; rerunning the older community migration afterward would replace some of these newer game and moderation functions.
-9. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+8. For an existing database, run [`supabase/tycoon-progression.sql`](./supabase/tycoon-progression.sql) after the community and suggestion-board migrations. It adds Tycoon levels, XP, damage upgrades, titles, per-second income, and timed moderation commands while preserving existing accounts and game progress. New projects get these features from `schema.sql`.
+9. For an existing database, run [`supabase/rank-management.sql`](./supabase/rank-management.sql) after the progression migration. It enables the Founder-only rank editor and adds audit records without deleting data. Founders can assign any rank, including Founder, to other active members; self-rank changes are blocked. Do not rerun the older community migration afterward.
+10. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -23,7 +24,7 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
      and rank = 'Member';
    ```
 
-   This privileged bootstrap step is intentionally not exposed in the public app. Afterward, Manager and higher ranks approve rank applications; staff permissions and rank changes are enforced by database functions and row-level security, not client-side checks.
+   This privileged bootstrap step is intentionally not exposed in the public app. Afterward, Manager and higher ranks approve rank applications, while only Founders can manually assign ranks. Rank permissions are enforced by database functions and row-level security, not client-side checks.
 
 ## Publish a public link with GitHub Pages
 
@@ -51,6 +52,7 @@ Open `http://localhost:8000`.
 
 - Every new account receives Member rank; the browser cannot update rank, status, currencies, or chatpoints directly.
 - Rank ladder: Member → Homie → Right Hand Man → GF → VIP → Moderator → Manager → Co-Founder → Founder. Members apply for higher ranks; only Managers and above can approve or decline, and applicants cannot approve their own applications.
+- Founders can manually assign any rank, including Founder, to another active member. These changes are logged, and any pending rank application for that member is declined.
 - Active Moderators and higher can warn, mute, ban, or terminate lower-ranked members. Timed mutes can last 1 minute to 7 days and timed bans 1 minute to 30 days; staff can use `/unmute username reason` and `/unban username reason` to lift them early. The chat commands use durations such as `/mute username 30m reason` or `/ban username 2d reason`. Permanent bans and terminations block chat access.
 - Chat writes require an active, unmuted account, are limited to 1 message per second, and award chatpoints in a database trigger.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.

@@ -218,9 +218,9 @@ button { color: inherit; }
 .buy-button { border: 1px solid #48405f; background: #2b2737; color: #d6c9ff; border-radius: 5px; padding: 5px 8px; font-size: 8px; cursor: pointer; }
 .buy-button.owned { color: #81d5b3; border-color: #315343; background: #202e29; cursor: default; }
 .staff-warning { border: 1px solid #453d2c; background: #29251d; color: #d9c694; border-radius: 8px; padding: 11px 13px; margin-bottom: 15px; font-size: 9px; line-height: 1.6; }
-.staff-tabs { display: flex; gap: 7px; margin-bottom: 14px; }
+.staff-tabs { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
 .staff-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.staff-card { padding: 11px; display: flex; align-items: center; gap: 9px; }
+.staff-card { padding: 11px; display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
 .staff-card .avatar { width: 31px; height: 31px; }
 .staff-member-info { flex: 1; display: grid; gap: 4px; }
 .staff-member-info strong { font-size: 10px; }
@@ -228,6 +228,9 @@ button { color: inherit; }
 .staff-actions { display: flex; flex-wrap: wrap; gap: 4px; justify-content: end; }
 .staff-actions button { border: 1px solid #373842; border-radius: 5px; background: #22232b; color: #c5c5ce; padding: 5px 6px; font-size: 8px; cursor: pointer; }
 .staff-actions button:hover { border-color: #665151; color: #ffa9b1; }
+.rank-assignment-control { flex: 1 0 100%; display: flex; justify-content: end; gap: 5px; }
+.rank-assignment-control select { min-width: 0; max-width: 150px; border: 1px solid #373842; border-radius: 5px; padding: 5px 7px; background: #22232b; color: #d6d6df; font-size: 8px; }
+.rank-assignment-control button { border: 1px solid #48405f; border-radius: 5px; padding: 5px 7px; background: #2b2737; color: #d6c9ff; font-size: 8px; cursor: pointer; }
 .command-list { display: grid; gap: 8px; }
 .command-row { padding: 11px 13px; border: 1px solid #2d2e37; background: #191a21; border-radius: 8px; display: grid; grid-template-columns: 130px 1fr auto; gap: 12px; align-items: center; }
 .command-row code { color: #c9b8ff; font-size: 10px; }

@@ -50,6 +50,7 @@ let pendingLoad = false;
 
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
+const isFounder = () => profile?.rank === "Founder";
 
 function authEmailForUsername(username, domain = AUTH_ALIAS_DOMAIN) {
   const normalized = username.trim().toLowerCase();
@@ -693,19 +694,24 @@ function renderStaff() {
   if (staffTab === "Logs") return `<div class="application-list">${moderationActions.length ? moderationActions.map((action) => {
     const actor = profiles.find((person) => person.id === action.actor_id)?.username || "Staff";
     const target = profiles.find((person) => person.id === action.target_id)?.username || "Member";
-    const pastTense = { warn: "warned", mute: "muted", ban: "banned", terminate: "terminated", unmute: "unmuted", unban: "unbanned" }[action.action] || action.action;
+    const pastTense = { warn: "warned", mute: "muted", ban: "banned", terminate: "terminated", unmute: "unmuted", unban: "unbanned", rank: "changed the rank of" }[action.action] || action.action;
     const expires = action.expires_at ? ` · expires ${new Date(action.expires_at).toLocaleString()}` : "";
     return `<article class="application-card"><div class="application-card-head"><div class="application-person"><strong>${escapeHTML(actor)} ${pastTense} ${escapeHTML(target)}</strong><small>${escapeHTML(new Date(action.created_at).toLocaleString())}${escapeHTML(expires)}</small></div></div><p class="application-answer">${escapeHTML(action.reason)}</p></article>`;
   }).join("") : '<div class="empty-state">No moderation actions yet.</div>'}</div>`;
   const people = profiles.filter((person) => person.id !== profile.id && (staffTab === "Members" ? true : person.rank === staffTab));
-  return `<div class="staff-grid">${people.length ? people.map((person) => `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}</div></article>`).join("") : '<div class="empty-state">No members in this rank.</div>'}</div>`;
+  return `<div class="staff-grid">${people.length ? people.map((person) => {
+    const rankAssignment = isFounder() && person.status === "active"
+      ? `<div class="rank-assignment-control"><select aria-label="Assign rank to ${escapeHTML(person.username)}" data-rank-selection="${person.id}">${RANKS.map((rank) => `<option value="${escapeHTML(rank)}" ${rank === person.rank ? "selected" : ""}>${escapeHTML(rank)}</option>`).join("")}</select><button data-assign-rank="${person.id}">Set rank</button></div>`
+      : "";
+    return `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}</div>${rankAssignment}</article>`;
+  }).join("") : '<div class="empty-state">No members in this rank.</div>'}</div>`;
 }
 
 function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div>
-    <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions.</div>
-    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+    <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
+    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
 }
 
@@ -745,6 +751,10 @@ function bindViewEvents() {
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
   $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", () => { staffTab = button.dataset.staffTab; renderView(); }));
   $$("[data-moderate]").forEach((button) => button.addEventListener("click", () => moderate(button.dataset.user, button.dataset.moderate)));
+  $$("[data-assign-rank]").forEach((button) => button.addEventListener("click", () => {
+    const selector = button.closest(".rank-assignment-control").querySelector("select");
+    void confirmRankAssignment(button.dataset.assignRank, selector.value);
+  }));
   $$("[data-approve]").forEach((button) => button.addEventListener("click", () => reviewApplication(button.dataset.approve, true)));
   $$("[data-reject]").forEach((button) => button.addEventListener("click", () => reviewApplication(button.dataset.reject, false)));
 }
@@ -910,6 +920,39 @@ async function reviewApplication(id, approve) {
     await refreshCommunityAndView();
     toast(approve ? "Application approved and rank updated." : "Application declined.");
   } catch (refreshError) { showError(refreshError, "Application reviewed, but the staff view could not refresh."); }
+}
+
+async function confirmRankAssignment(targetId, newRank) {
+  if (!isFounder()) return toast("Only Founders can manually assign ranks.");
+  if (!RANKS.includes(newRank)) return toast("Choose a valid ChatPlace rank.");
+  const target = profiles.find((person) => person.id === targetId);
+  if (!target || target.status !== "active" || target.id === profile.id) {
+    return toast("Only another active member can have their rank changed.");
+  }
+  if (target.rank === newRank) return toast(`${target.username} already has that rank.`);
+  const modal = showModal("Confirm rank change", `<p class="page-description">Change ${escapeHTML(target.username)} from ${escapeHTML(target.rank)} to ${escapeHTML(newRank)}? Rank changes take effect immediately. Granting Founder gives them full rank-management access. Any pending rank application will be declined.</p>
+    <form id="rank-assignment-form"><div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button class="primary-button" type="submit">Confirm rank change</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#rank-assignment-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = $("button[type='submit']", event.currentTarget);
+    submit.disabled = true;
+    const { error } = await db.rpc("assign_member_rank", {
+      target_user_id: targetId,
+      new_rank: newRank,
+    });
+    if (error) {
+      submit.disabled = false;
+      return showError(error, "Could not assign this rank.");
+    }
+    modal.close();
+    try {
+      await refreshCommunityAndView();
+      toast(`${target.username}'s rank changed to ${newRank}.`);
+    } catch (refreshError) {
+      showError(refreshError, "Rank changed, but the staff list could not refresh.");
+    }
+  });
 }
 
 async function purchaseItem(itemId) {
