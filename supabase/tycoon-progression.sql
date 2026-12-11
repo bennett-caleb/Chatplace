@@ -449,7 +449,7 @@ insert into public.shop_items
 values
   ('damage-dealer-title', 'Damage Dealer', 'A title for Tycoons who know how to hit back.', 'Titles', 220, 'coins', '⚔', 'tag', 'Damage Dealer'),
   ('cash-captain-title', 'Cash Captain', 'A sharp title for your growing fortune.', 'Titles', 300, 'coins', '●', 'tag', 'Cash Captain'),
-  ('boss-breaker-title', 'Boss Breaker', 'Show everyone you take on the toughest bosses.', 'Titles', 350, 'chatpoints', '🐉', 'tag', 'Boss Breaker'),
+  ('boss-breaker-title', 'Boss Breaker', 'Show everyone you take on the toughest bosses.', 'Titles', 350, 'gems', '🐉', 'tag', 'Boss Breaker'),
   ('level-legend-title', 'Level Legend', 'A title for dedicated Tycoon players.', 'Titles', 15, 'gems', '✦', 'tag', 'Level Legend')
 on conflict (id) do nothing;
 

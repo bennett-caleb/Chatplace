@@ -527,3 +527,106 @@ span.solitaire-card { cursor: default; }
   .name-effect.fire, .name-effect.glitch, .name-effect.neon-pulse, .name-effect.rainbow { animation: none; }
   .hi-announcement, .hi-card { animation: none; }
 }
+
+:root {
+  --bg: #0c1018;
+  --panel: #131925;
+  --panel-soft: #192130;
+  --panel-hover: #232e40;
+  --line: #273245;
+  --text: #f1f4fb;
+  --muted: #9aa8bb;
+  --faint: #768398;
+  --purple: #aa9aff;
+  --purple-bright: #927cf3;
+  --mint: #78dfba;
+}
+body {
+  background:
+    radial-gradient(ellipse at 50% -18%, #51438930, transparent 48%),
+    radial-gradient(ellipse at 100% 100%, #176f7020, transparent 42%),
+    var(--bg);
+}
+.app-shell { max-width: 1880px; grid-template-columns: 260px minmax(420px, 1fr) 300px; }
+.sidebar, .rightbar { background: #101621d9; }
+.sidebar { border-color: #253044; }
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: #0f141ee8;
+  backdrop-filter: blur(16px);
+  border-color: #293448;
+}
+.brand-mark { border-radius: 11px; background: linear-gradient(145deg, #b5a2ff, #7662df); }
+.server-card, .search-box, .wallet, .composer {
+  border-color: #2b374b;
+  background-color: #171f2c;
+}
+.nav-item, .channel, .chat-head-actions button, .filter-chip,
+.secondary-button, .balance-chip, .shop-item, .leaderboard-card,
+.application-card, .staff-card, .board-card, .friend-card, .game-tile,
+.business-tile, .tycoon-card, .profile-panel {
+  border-radius: 12px;
+}
+.nav-item.active {
+  border: 1px solid #aa9aff2b;
+  background: linear-gradient(105deg, #8b75f12b, #55489413);
+  color: #e3dcff;
+}
+.chat-head { border-color: #273245; }
+.chat-head-actions button, .filter-chip, .secondary-button {
+  border-color: #344158;
+  background: #171f2b;
+}
+.chat-head-actions button:hover, .filter-chip:hover, .secondary-button:hover {
+  border-color: #8876cb;
+  background: #222b3b;
+}
+.message { padding: 8px 10px; border-radius: 12px; transition: background .16s ease; }
+.message:hover { background: #ffffff06; }
+.message-text { color: #d7deeb; font-size: 13px; line-height: 1.65; }
+.composer-wrap { padding-bottom: 20px; }
+.composer { padding: 11px 12px; border-radius: 14px; }
+.composer:focus-within { border-color: #9584e7; box-shadow: 0 0 0 3px #927cf320; }
+.composer textarea { font-size: 13px; }
+.send-button, .primary-button {
+  background: linear-gradient(135deg, #aa96ff, #7967df);
+  box-shadow: 0 5px 16px #8069e633;
+}
+.send-button:hover, .primary-button:hover { background: linear-gradient(135deg, #b9a9ff, #8978ec); }
+.welcome-card, .application-tip, .tycoon-level-card, .tycoon-card, .fishing-scene {
+  border-color: #334058;
+}
+.shop-item, .leaderboard-card, .application-card, .staff-card, .board-card,
+.friend-card, .game-tile, .business-tile, .notification-item {
+  border-color: #2d394d;
+  background: linear-gradient(145deg, #182130, #131a25);
+}
+.shop-item:hover, .business-tile:hover, .game-tile:hover, .friend-card:hover {
+  border-color: #665c98;
+}
+.modal {
+  border-color: #354158;
+  border-radius: 18px;
+  background: #151d29;
+  box-shadow: 0 28px 100px #000b;
+}
+.form-field input, .form-field textarea, .form-field select, .dm-composer textarea {
+  border-color: #344157;
+  border-radius: 9px;
+  background: #101722;
+}
+button, a, input, textarea, select { transition: border-color .16s ease, background-color .16s ease, color .16s ease; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid #aa9aff;
+  outline-offset: 2px;
+}
+@media (max-width: 1120px) {
+  .app-shell { grid-template-columns: 230px minmax(380px, 1fr); }
+}
+@media (max-width: 700px) {
+  .app-shell { display: block; }
+  .main-nav { background: #101621f5; backdrop-filter: blur(16px); }
+  .message { padding: 6px 4px; }
+}

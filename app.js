@@ -48,7 +48,7 @@ let currentChannel = "general";
 let activeView = "chat";
 let selectedShopCategory = "All";
 let leaderboardFilter = "All members";
-let leaderboardMetric = "chatpoints";
+let leaderboardMetric = "gems";
 let staffTab = "Members";
 let authMode = "login";
 let authMessage = "";
@@ -291,7 +291,7 @@ async function onSession(nextSession) {
   pendingLoad = true;
   try {
     const { data: ownProfile, error } = await db.from("profiles")
-      .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+      .select("id,username,avatar_url,rank,status,coins,gems")
       .eq("id", session.user.id).single();
     if (error) throw error;
     profile = { ...ownProfile, chat_background: "default" };
@@ -341,7 +341,7 @@ async function onSession(nextSession) {
 
 async function loadCommunity() {
   const results = await Promise.all([
-    db.from("profiles").select("id,username,avatar_url,rank,status,coins,gems,chatpoints").order("chatpoints", { ascending: false }),
+    db.from("profiles").select("id,username,avatar_url,rank,status,coins,gems").order("gems", { ascending: false }),
     db.from("channels").select("slug").order("created_at", { ascending: true }),
     db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
     db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
@@ -616,7 +616,7 @@ function renderChat() {
     <div class="composer-wrap">${replyTargetId ? `<div class="reply-composer"><span>Replying to <strong>${escapeHTML(replyingTo?.author.username || "message")}</strong> · ${escapeHTML(replyingTo?.content || "Original message unavailable")}</span><button type="button" id="cancel-reply" aria-label="Cancel reply">×</button></div>` : ""}<form class="composer" id="message-form">${messageExtensionsReady && canSendCurrentChannel() ? '<button type="button" class="attach-button" aria-label="Attach image or GIF" title="Attach image or GIF" id="attach-chat-image">＋</button>' : ""}
       <textarea id="message-input" rows="1" maxlength="1000" placeholder="${chatLocked && currentChannel !== "staffchat" ? "Public chat is paused" : currentChannel === "staffchat" ? "Message staff privately" : `Message #${escapeHTML(currentChannel)}`}" aria-label="Write a message" ${composerDisabled ? "disabled" : ""}></textarea>
       <button type="button" class="emoji-button" aria-label="Add a smile" id="emoji-button">☺</button><button class="send-button" aria-label="Send message" type="submit">↑</button>
-    </form>${chatMediaFile ? `<div class="attachment-preview">📎 ${escapeHTML(chatMediaFile.name)} <button type="button" id="remove-chat-image" aria-label="Remove attachment">×</button></div>` : ""}<div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn chatpoints ✦</span></div></div>
+    </form>${chatMediaFile ? `<div class="attachment-preview">📎 ${escapeHTML(chatMediaFile.name)} <button type="button" id="remove-chat-image" aria-label="Remove attachment">×</button></div>` : ""}<div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn gems ◆</span></div></div>
   </section>`;
 }
 
@@ -736,7 +736,7 @@ function appendMessage(row) {
   if (!knownAuthor && !profileLookupIds.has(row.author_id)) {
     profileLookupIds.add(row.author_id);
     void db.from("profiles")
-      .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+      .select("id,username,avatar_url,rank,status,coins,gems")
       .eq("id", row.author_id)
       .single()
       .then(({ data, error }) => {
@@ -968,25 +968,25 @@ async function subscribePresence() {
 
 function renderRightbar() {
   const online = presenceUsers.slice(0, 7);
-  const leaders = [...profiles].filter((person) => person.status === "active").sort((a, b) => b.chatpoints - a.chatpoints).slice(0, 5);
+  const leaders = [...profiles].filter((person) => person.status === "active").sort((a, b) => b.gems - a.gems).slice(0, 5);
   $("#rightbar").innerHTML = `<section class="right-section"><div class="right-heading"><h3>Here right now</h3><span class="online-count"><i class="online-dot"></i>${presenceUsers.length} online</span></div>
     ${online.length ? online.map((person) => `<div class="online-person">${avatar(person)}<div class="person-info"><strong>${escapeHTML(person.username)}</strong><small>${person.user_id === profile.id ? "You're here" : "Hanging out"}</small></div><span class="person-status">●</span></div>`).join("") : '<p class="empty-side">You are the first one here. Say hi!</p>'}</section>
     <div class="right-divider"></div>
     <section class="right-section"><div class="right-heading"><h3>Community stars</h3><button data-open-view="leaderboard">See all →</button></div>
-    ${leaders.map((person, index) => `<div class="leader-row"><span class="leader-rank">${String(index + 1).padStart(2, "0")}</span>${avatar(person)}<div class="leader-details"><strong>${escapeHTML(person.username)}</strong><small>${person.chatpoints.toLocaleString()} chatpoints</small></div><span class="leader-score">✦</span></div>`).join("")}</section>
+    ${leaders.map((person, index) => `<div class="leader-row"><span class="leader-rank">${String(index + 1).padStart(2, "0")}</span>${avatar(person)}<div class="leader-details"><strong>${escapeHTML(person.username)}</strong><small>${person.gems.toLocaleString()} gems</small></div><span class="leader-score">◆</span></div>`).join("")}</section>
     <div class="welcome-card"><span class="welcome-icon">✦</span><strong>Good vibes live here.</strong><p>Be kind, be curious, and give everyone room to be themselves. Welcome to ChatPlace.</p></div>`;
 }
 
 function renderLeaderboard() {
-  const scoreKey = leaderboardMetric === "cash" ? "coins" : "chatpoints";
-  const scoreLabel = leaderboardMetric === "cash" ? "CASH" : "CHATPOINTS";
-  const scoreIcon = leaderboardMetric === "cash" ? "●" : "✦";
+  const scoreKey = leaderboardMetric === "cash" ? "coins" : "gems";
+  const scoreLabel = leaderboardMetric === "cash" ? "COINS" : "GEMS";
+  const scoreIcon = leaderboardMetric === "cash" ? "●" : "◆";
   const people = profiles.filter((person) => person.status === "active")
     .filter((person) => leaderboardFilter === "All members" || (leaderboardFilter === "Staff" ? rankLevel(person.rank) >= rankLevel("Moderator") : person.rank === "VIP"))
     .sort((a, b) => b[scoreKey] - a[scoreKey]);
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">${leaderboardMetric === "cash" ? "Cash leaderboard" : "Community leaderboard"}</h1><p class="page-description">${leaderboardMetric === "cash" ? "See who has earned the most coins." : "The people making ChatPlace feel like home. Earn chatpoints by joining the conversation."}</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">${leaderboardMetric === "cash" ? "Coins leaderboard" : "Gems leaderboard"}</h1><p class="page-description">${leaderboardMetric === "cash" ? "See who has earned the most coins." : "The people making ChatPlace feel like home. Earn gems by joining the conversation."}</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
     <div class="filter-row">${["All members", "Staff", "VIP"].map((filter) => `<button class="filter-chip ${leaderboardFilter === filter ? "active" : ""}" data-leader-filter="${filter}">${filter}</button>`).join("")}</div>
-    <div class="filter-row">${[["chatpoints", "Chatpoints"], ["cash", "Cash"]].map(([metric, label]) => `<button class="filter-chip ${leaderboardMetric === metric ? "active" : ""}" data-leader-metric="${metric}">${label}</button>`).join("")}</div>
+    <div class="filter-row">${[["gems", "Gems"], ["cash", "Coins"]].map(([metric, label]) => `<button class="filter-chip ${leaderboardMetric === metric ? "active" : ""}" data-leader-metric="${metric}">${label}</button>`).join("")}</div>
     <div class="leaderboard-card"><div class="leaderboard-head"><span>RANK</span><span>MEMBER</span><span>COMMUNITY RANK</span><span>${scoreLabel}</span></div>
     ${people.map((person, index) => `<div class="leaderboard-item ${person.id === profile.id ? "current-user" : ""}"><span class="table-rank">${String(index + 1).padStart(2, "0")}</span><div class="leader-person">${avatar(person)}<strong>${escapeHTML(person.username)}${person.id === profile.id ? " (you)" : ""}</strong></div><span>${rankLabel(person.rank)}</span><strong class="leader-points">${scoreIcon} ${person[scoreKey].toLocaleString()}</strong></div>`).join("")}
     ${people.length ? "" : '<div class="empty-state">No members in this group yet.</div>'}</div></section>`;
@@ -1108,11 +1108,11 @@ function renderApplication(application) {
 
 function renderShop() {
   const items = shopItems.filter((item) => selectedShopCategory === "All" || item.category === selectedShopCategory);
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Your newest name color and effect are equipped automatically. Earn chatpoints just by being part of the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span><span class="balance-chip">✦ ${profile.chatpoints}</span></div></div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Your newest name color and effect are equipped automatically. Earn gems by joining the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span></div></div>
     <div class="shop-tabs">${SHOP_CATEGORIES.map((category) => `<button class="filter-chip ${selectedShopCategory === category ? "active" : ""}" data-shop-category="${category}">${category}</button>`).join("")}</div>
     <div class="shop-grid">${items.map((item) => {
       const owned = inventory.includes(item.id);
-      const currency = item.currency === "gems" ? "◆" : item.currency === "chatpoints" ? "✦" : "●";
+      const currency = item.currency === "gems" ? "◆" : "●";
       return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span><button class="buy-button ${owned ? "owned" : ""}" data-buy="${escapeHTML(item.id)}" ${owned ? "disabled" : ""}>${owned ? "Owned" : "Get item"}</button></div></article>`;
     }).join("")}</div></section>`;
 }
@@ -1630,7 +1630,7 @@ async function buyTycoonBusiness(businessId) {
 
 async function refreshOwnProfile() {
   const { data, error } = await db.from("profiles")
-    .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+    .select("id,username,avatar_url,rank,status,coins,gems")
     .eq("id", profile.id)
     .single();
   if (error) throw error;
@@ -1647,6 +1647,7 @@ function renderStaff() {
     <div class="command-row"><code>/hi</code><span>Show a giant rank-styled greeting to everyone. Once every 24 hours.</span><small>Everyone</small></div>
     <div class="command-row"><code>/hi preview</code><span>Preview your greeting without using the cooldown.</span><small>Everyone</small></div>
     <div class="command-row"><code>/rankapp</code><span>Open the rank application form.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/pay member amount coins|gems</code><span>Transfer your own currency. Use self to grant gems at Co-Founder rank or higher.</span><small>Everyone / Co-Founder+ self-gems</small></div>
     <div class="command-row"><code>/warn name reason</code><span>Record a warning.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/mute name 30m reason</code><span>Mute for 1 minute to 7 days; use m, h, or d.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/ban name 1d reason</code><span>Temporarily block access for up to 30 days.</span><small>Moderator+</small></div>
@@ -1885,10 +1886,11 @@ async function runCommand(raw) {
   const args = raw.trim().split(/\s+/).slice(1);
   if (command === "/help") {
     toast(isStaff()
-      ? `Commands: /me, /hi [preview], /rankapp, ${canLockChat() ? "/lockchat, " : ""}/warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce.`
-      : "Commands: /me, /hi [preview], /rankapp.");
+      ? `Commands: /me, /hi [preview], /rankapp, /pay member amount coins|gems, ${canLockChat() ? "/lockchat, " : ""}/warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce.`
+      : "Commands: /me, /hi [preview], /rankapp, /pay member amount coins|gems.");
     return;
   }
+  if (command === "/pay") return runPayCommand(raw.trim().slice(command.length).trim());
   if (command === "/lockchat") {
     if (args.length) return toast("Use /lockchat to toggle public chat.");
     if (!canLockChat()) return toast("Only Advisors and above can lock public chat.");
@@ -1932,6 +1934,46 @@ async function runCommand(raw) {
   if (error) return showError(error, "Command could not be posted.");
   if (appendMessage(data)) renderView();
   scrollToLatest();
+}
+
+async function runPayCommand(input) {
+  const parsed = input.match(/^(.+)\s+(\d+)\s+(coins|gems)$/i);
+  if (!parsed) return toast("Use /pay member amount coins|gems. Co-Founder+ can use /pay self amount gems.");
+  const targetName = parsed[1].trim().replace(/^@/, "");
+  const amount = Number(parsed[2]);
+  const currency = parsed[3].toLowerCase();
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000) {
+    return toast("Payment amounts must be between 1 and 1,000,000.");
+  }
+  const target = targetName.toLowerCase() === "self"
+    ? profile
+    : profiles.find((person) => person.status === "active" && person.username.toLowerCase() === targetName.toLowerCase());
+  if (!target) return toast("Couldn't find that active member. Use their exact username.");
+  const { data, error } = await db.rpc("pay_currency", {
+    target_user_id: target.id,
+    currency,
+    amount,
+  });
+  if (error) return showError(error, "Payment could not be completed.");
+  const balanceUpdates = new Map([
+    [data.actor_id, { coins: data.actor_coins, gems: data.actor_gems }],
+  ]);
+  if (data.recipient_id !== data.actor_id) {
+    balanceUpdates.set(data.recipient_id, {
+      coins: data.recipient_coins,
+      gems: data.recipient_gems,
+    });
+  }
+  profiles = profiles.map((person) => balanceUpdates.has(person.id)
+    ? { ...person, ...balanceUpdates.get(person.id) }
+    : person);
+  if (balanceUpdates.has(profile.id)) profile = { ...profile, ...balanceUpdates.get(profile.id) };
+  updateWallet();
+  if (activeView === "chat") renderRightbar();
+  else if (activeView === "leaderboard" || activeView === "shop") renderView();
+  toast(data.self_grant
+    ? `Added ${amount.toLocaleString()} gems to your balance.`
+    : `Paid ${amount.toLocaleString()} ${currency} to ${target.username}.`);
 }
 
 async function runModerationCommand(command, input) {
@@ -2193,18 +2235,18 @@ async function openMemberProfile(userId) {
   let bioAvailable = true;
   try {
     let result = await db.from("profiles")
-      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints,chat_background")
+      .select("id,username,avatar_url,bio,rank,status,coins,gems,chat_background")
       .eq("id", userId)
       .single();
     if (result.error && ["42703", "PGRST204"].includes(result.error.code)) {
       result = await db.from("profiles")
-        .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
+        .select("id,username,avatar_url,bio,rank,status,coins,gems")
         .eq("id", userId)
         .single();
       if (result.error && ["42703", "PGRST204"].includes(result.error.code)) {
         bioAvailable = false;
         result = await db.from("profiles")
-          .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+          .select("id,username,avatar_url,rank,status,coins,gems")
           .eq("id", userId)
           .single();
       }
@@ -2251,7 +2293,7 @@ async function openMemberProfile(userId) {
     const bio = $("#profile-bio", modal).value.trim();
     const { data, error } = await db.from("profiles").update({ bio })
       .eq("id", profile.id)
-      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
+      .select("id,username,avatar_url,bio,rank,status,coins,gems")
       .single();
     if (error) return showError(error, "Could not save your bio.");
     profile = { ...profile, ...data };
@@ -2338,7 +2380,7 @@ async function uploadAvatar(event) {
   const { data: publicUrl } = db.storage.from("avatars").getPublicUrl(path);
   const previousUrl = profile.avatar_url;
   const { data, error } = await db.from("profiles").update({ avatar_url: publicUrl.publicUrl })
-    .eq("id", profile.id).select("id,username,avatar_url,rank,status,coins,gems,chatpoints").single();
+    .eq("id", profile.id).select("id,username,avatar_url,rank,status,coins,gems").single();
   if (error) return showError(error, "Could not update your profile picture.");
   profile = { ...profile, ...data };
   const index = profiles.findIndex((person) => person.id === profile.id);

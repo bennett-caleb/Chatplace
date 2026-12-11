@@ -336,10 +336,10 @@ insert into public.shop_items
 values
   ('tycoon-tag', 'Tycoon', 'A badge for your growing ChatPlace business.', 'Tags', 180, 'coins', '🏪', 'tag', 'Tycoon'),
   ('boss-slayer-tag', 'Boss Slayer', 'Show off your victories in the Tycoon boss fights.', 'Tags', 250, 'coins', '🐉', 'tag', 'Boss Slayer'),
-  ('upgrade-pro-tag', 'Upgrade Pro', 'For members who keep investing in their shop.', 'Tags', 160, 'chatpoints', '⚙', 'tag', 'Upgrade Pro'),
+  ('upgrade-pro-tag', 'Upgrade Pro', 'For members who keep investing in their shop.', 'Tags', 160, 'gems', '⚙', 'tag', 'Upgrade Pro'),
   ('coin-collector-tag', 'Coin Collector', 'A little shine for your hard-earned coins.', 'Tags', 140, 'coins', '●', 'tag', 'Coin Collector'),
   ('mini-mogul-tag', 'Mini Mogul', 'Small business, big plans.', 'Tags', 300, 'coins', '✦', 'tag', 'Mini Mogul'),
-  ('boss-hunter-tag', 'Boss Hunter', 'A fearless challenger of the Tycoon bosses.', 'Tags', 200, 'chatpoints', '⚔', 'tag', 'Boss Hunter')
+  ('boss-hunter-tag', 'Boss Hunter', 'A fearless challenger of the Tycoon bosses.', 'Tags', 200, 'gems', '⚔', 'tag', 'Boss Hunter')
 on conflict (id) do nothing;
 
 commit;

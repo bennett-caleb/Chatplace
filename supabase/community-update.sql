@@ -683,10 +683,10 @@ values
   ('community-builder-title', 'Community Builder', 'Helping this place grow, one day at a time.', 'Titles', 400, 'coins', '🏗️', 'title', 'Community Builder'),
   ('night-owl-title', 'Night Owl', 'The chat is better after dark.', 'Titles', 280, 'coins', '🦉', 'title', 'Night Owl'),
   ('sun-chaser-title', 'Sun Chaser', 'Always looking on the bright side.', 'Titles', 290, 'coins', '🌅', 'title', 'Sun Chaser'),
-  ('good-energy-title', 'Good Energy', 'Bringing the good vibes wherever you go.', 'Titles', 320, 'chatpoints', '✨', 'title', 'Good Energy'),
+  ('good-energy-title', 'Good Energy', 'Bringing the good vibes wherever you go.', 'Titles', 320, 'gems', '✨', 'title', 'Good Energy'),
   ('ocean-heart-tag', 'Ocean heart', 'A calm tide and a kind heart.', 'Tags', 170, 'coins', '🌊', 'tag', 'Ocean heart'),
   ('cozy-corner-tag', 'Cozy corner', 'The comfiest corner of the internet.', 'Tags', 190, 'coins', '🧸', 'tag', 'Cozy corner'),
-  ('boss-breaker-tag', 'Boss breaker', 'Ready for the next big challenge.', 'Tags', 250, 'chatpoints', '🐲', 'tag', 'Boss breaker'),
+  ('boss-breaker-tag', 'Boss breaker', 'Ready for the next big challenge.', 'Tags', 250, 'gems', '🐲', 'tag', 'Boss breaker'),
   ('star-catcher-tag', 'Star catcher', 'Collecting little moments of wonder.', 'Tags', 18, 'gems', '🌠', 'tag', 'Star catcher'),
   ('kind-vibes-tag', 'Kind vibes', 'Good energy is always in style.', 'Tags', 210, 'coins', '🫧', 'tag', 'Kind vibes')
 on conflict (id) do nothing;

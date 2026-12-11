@@ -91,7 +91,7 @@ create table if not exists public.shop_items (
   description text not null,
   category text not null,
   price integer not null check (price > 0),
-  currency text not null check (currency in ('coins', 'gems', 'chatpoints')),
+  currency text not null check (currency in ('coins', 'gems')),
   icon text not null,
   effect_type text,
   effect_value text,
@@ -257,7 +257,7 @@ security definer
 set search_path = ''
 as $$
 begin
-  update public.profiles set chatpoints = chatpoints + 2 where id = new.author_id;
+  update public.profiles set gems = gems + 2 where id = new.author_id;
   return new;
 end
 $$;
@@ -546,18 +546,85 @@ begin
     raise exception 'You already own this item.';
   end if;
   if (item.currency = 'coins' and buyer.coins < item.price)
-    or (item.currency = 'gems' and buyer.gems < item.price)
-    or (item.currency = 'chatpoints' and buyer.chatpoints < item.price) then
+    or (item.currency = 'gems' and buyer.gems < item.price) then
     raise exception 'You do not have enough currency.';
   end if;
   update public.profiles set
     coins = coins - case when item.currency = 'coins' then item.price else 0 end,
-    gems = gems - case when item.currency = 'gems' then item.price else 0 end,
-    chatpoints = chatpoints
-      - case when item.currency = 'chatpoints' then item.price else 0 end
-      + case when item.effect_type = 'points' then coalesce(item.effect_value::integer, 0) else 0 end
+    gems = gems - case when item.currency = 'gems' then item.price else 0 end
+      + case when item.effect_type = 'gems' then coalesce(item.effect_value::integer, 0) else 0 end
     where id = buyer.id;
   insert into public.inventory (user_id, item_id) values (buyer.id, item.id);
+end
+$$;
+
+create or replace function public.pay_currency(target_user_id uuid, currency text, amount integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  actor_id uuid := (select auth.uid());
+  actor public.profiles%rowtype;
+  recipient public.profiles%rowtype;
+begin
+  if currency is null or currency not in ('coins', 'gems')
+    or amount is null or amount not between 1 and 1000000 then
+    raise exception 'Choose coins or gems and an amount from 1 to 1,000,000.';
+  end if;
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  perform p.id from public.profiles p
+    where p.id in (actor_id, target_user_id)
+    order by p.id
+    for update;
+  select * into actor from public.profiles where id = actor_id;
+  select * into recipient from public.profiles where id = target_user_id;
+  if not found or recipient.status <> 'active'
+    or exists (
+      select 1 from public.moderation_actions m
+      where m.target_id = recipient.id and m.action = 'ban'
+        and (m.expires_at is null or m.expires_at > now())
+    ) then
+    raise exception 'That member is unavailable.';
+  end if;
+  if recipient.id = actor.id then
+    if currency <> 'gems' or public.current_rank_level() < public.rank_level('Co-Founder') then
+      raise exception 'Only Co-Founders and Founders can grant themselves gems.' using errcode = '42501';
+    end if;
+    if recipient.gems::bigint + amount > 2147483647 then
+      raise exception 'That grant would exceed the maximum gem balance.';
+    end if;
+    update public.profiles set gems = gems + amount where id = actor.id;
+    return jsonb_build_object(
+      'self_grant', true, 'currency', currency, 'amount', amount,
+      'actor_id', actor.id, 'actor_coins', actor.coins, 'actor_gems', actor.gems + amount,
+      'recipient_id', recipient.id, 'recipient_username', recipient.username
+    );
+  end if;
+  if currency = 'coins' then
+    if actor.coins < amount then raise exception 'You do not have enough coins.'; end if;
+    if recipient.coins::bigint + amount > 2147483647 then raise exception 'That payment would exceed the member coin limit.'; end if;
+    update public.profiles set coins = coins - amount where id = actor.id;
+    update public.profiles set coins = coins + amount where id = recipient.id;
+    actor.coins := actor.coins - amount;
+    recipient.coins := recipient.coins + amount;
+  else
+    if actor.gems < amount then raise exception 'You do not have enough gems.'; end if;
+    if recipient.gems::bigint + amount > 2147483647 then raise exception 'That payment would exceed the member gem limit.'; end if;
+    update public.profiles set gems = gems - amount where id = actor.id;
+    update public.profiles set gems = gems + amount where id = recipient.id;
+    actor.gems := actor.gems - amount;
+    recipient.gems := recipient.gems + amount;
+  end if;
+  return jsonb_build_object(
+    'self_grant', false, 'currency', currency, 'amount', amount,
+    'actor_id', actor.id, 'actor_coins', actor.coins, 'actor_gems', actor.gems,
+    'recipient_id', recipient.id, 'recipient_username', recipient.username,
+    'recipient_coins', recipient.coins, 'recipient_gems', recipient.gems
+  );
 end
 $$;
 
@@ -993,6 +1060,7 @@ revoke all on function public.moderate_member_for_duration(uuid, text, text, int
 revoke all on function public.lift_moderation(uuid, text, text) from public, anon;
 revoke all on function public.create_channel(text) from public, anon;
 revoke all on function public.purchase_shop_item(text) from public, anon;
+revoke all on function public.pay_currency(uuid, text, integer) from public, anon;
 revoke all on function public.add_tycoon_experience(uuid, integer) from public, anon, authenticated;
 revoke all on function public.settle_tycoon_income(uuid) from public, anon, authenticated;
 revoke all on function public.get_tycoon_status() from public, anon;
@@ -1016,6 +1084,7 @@ grant execute on function public.moderate_member_for_duration(uuid, text, text, 
 grant execute on function public.lift_moderation(uuid, text, text) to authenticated;
 grant execute on function public.create_channel(text) to authenticated;
 grant execute on function public.purchase_shop_item(text) to authenticated;
+grant execute on function public.pay_currency(uuid, text, integer) to authenticated;
 grant execute on function public.get_tycoon_status() to authenticated;
 grant execute on function public.collect_tycoon_income() to authenticated;
 grant execute on function public.buy_tycoon_upgrade() to authenticated;
@@ -1034,34 +1103,34 @@ insert into public.shop_items
 values
   ('sunshine-tag', 'Sunshine soul', 'A little ray of sunshine beside your name.', 'Tags', 85, 'coins', '☼', 'tag', 'Sunshine soul'),
   ('night-owl-tag', 'Night owl', 'For those late-night conversations.', 'Tags', 70, 'coins', '☾', 'tag', 'Night owl'),
-  ('good-vibes-tag', 'Good vibes', 'Here to make every day a little brighter.', 'Tags', 120, 'chatpoints', '✿', 'tag', 'Good vibes'),
+  ('good-vibes-tag', 'Good vibes', 'Here to make every day a little brighter.', 'Tags', 120, 'gems', '✿', 'tag', 'Good vibes'),
   ('damage-dealer-title', 'Damage Dealer', 'A title for Tycoons who know how to hit back.', 'Titles', 220, 'coins', '⚔', 'tag', 'Damage Dealer'),
   ('cash-captain-title', 'Cash Captain', 'A sharp title for your growing fortune.', 'Titles', 300, 'coins', '●', 'tag', 'Cash Captain'),
-  ('boss-breaker-title', 'Boss Breaker', 'Show everyone you take on the toughest bosses.', 'Titles', 350, 'chatpoints', '🐉', 'tag', 'Boss Breaker'),
+  ('boss-breaker-title', 'Boss Breaker', 'Show everyone you take on the toughest bosses.', 'Titles', 350, 'gems', '🐉', 'tag', 'Boss Breaker'),
   ('level-legend-title', 'Level Legend', 'A title for dedicated Tycoon players.', 'Titles', 15, 'gems', '✦', 'tag', 'Level Legend'),
   ('tycoon-tag', 'Tycoon', 'A badge for your growing ChatPlace business.', 'Tags', 180, 'coins', '🏪', 'tag', 'Tycoon'),
   ('boss-slayer-tag', 'Boss Slayer', 'Show off your victories in the Tycoon boss fights.', 'Tags', 250, 'coins', '🐉', 'tag', 'Boss Slayer'),
-  ('upgrade-pro-tag', 'Upgrade Pro', 'For members who keep investing in their shop.', 'Tags', 160, 'chatpoints', '⚙', 'tag', 'Upgrade Pro'),
+  ('upgrade-pro-tag', 'Upgrade Pro', 'For members who keep investing in their shop.', 'Tags', 160, 'gems', '⚙', 'tag', 'Upgrade Pro'),
   ('coin-collector-tag', 'Coin Collector', 'A little shine for your hard-earned coins.', 'Tags', 140, 'coins', '●', 'tag', 'Coin Collector'),
   ('mini-mogul-tag', 'Mini Mogul', 'Small business, big plans.', 'Tags', 300, 'coins', '✦', 'tag', 'Mini Mogul'),
-  ('boss-hunter-tag', 'Boss Hunter', 'A fearless challenger of the Tycoon bosses.', 'Tags', 200, 'chatpoints', '⚔', 'tag', 'Boss Hunter'),
+  ('boss-hunter-tag', 'Boss Hunter', 'A fearless challenger of the Tycoon bosses.', 'Tags', 200, 'gems', '⚔', 'tag', 'Boss Hunter'),
   ('violet-name', 'Violet glow', 'Give your name a soft purple shine.', 'Name colors', 8, 'gems', 'Aa', 'color', '#b99aff'),
   ('mint-name', 'Fresh mint', 'A fresh mint-green name color.', 'Name colors', 100, 'coins', 'Aa', 'color', '#7ce2bb'),
   ('rose-name', 'Rose petal', 'A warm rose tint for your name.', 'Name colors', 8, 'gems', 'Aa', 'color', '#f29bb2'),
   ('stardust', 'Stardust', 'A subtle shimmer for your messages.', 'Name effects', 12, 'gems', '✧', 'effect', 'Stardust'),
   ('golden-hour', 'Golden hour', 'Let your name catch the light.', 'Name effects', 170, 'coins', '☀', 'effect', 'Golden hour'),
-  ('bonus-points', 'Point boost', 'Add 100 chatpoints to your balance.', 'Extras', 65, 'coins', '✦', 'points', '100'),
+  ('bonus-points', 'Gem boost', 'Add 100 gems to your balance.', 'Extras', 65, 'coins', '◆', 'gems', '100'),
   ('kind-heart-tag', 'Kind heart', 'Make every chat a little kinder.', 'Tags', 90, 'coins', '💗', 'tag', 'Kind heart'),
   ('bookworm-tag', 'Bookworm', 'Always carrying another story.', 'Tags', 110, 'coins', '📚', 'tag', 'Bookworm'),
   ('gamer-tag', 'Gamer', 'Here for one more round.', 'Tags', 125, 'coins', '🎮', 'tag', 'Gamer'),
   ('artist-tag', 'Artist', 'Making the world more colorful.', 'Tags', 125, 'coins', '🎨', 'tag', 'Artist'),
-  ('music-lover-tag', 'Music lover', 'Every moment needs a soundtrack.', 'Tags', 140, 'chatpoints', '🎵', 'tag', 'Music lover'),
+  ('music-lover-tag', 'Music lover', 'Every moment needs a soundtrack.', 'Tags', 140, 'gems', '🎵', 'tag', 'Music lover'),
   ('pet-pal-tag', 'Pet pal', 'Best friends have paws.', 'Tags', 115, 'coins', '🐾', 'tag', 'Pet pal'),
   ('space-fan-tag', 'Space fan', 'Head in the stars.', 'Tags', 160, 'coins', '🪐', 'tag', 'Space fan'),
-  ('meme-lord-tag', 'Meme lord', 'Keeping the group chat laughing.', 'Tags', 180, 'chatpoints', '😎', 'tag', 'Meme lord'),
+  ('meme-lord-tag', 'Meme lord', 'Keeping the group chat laughing.', 'Tags', 180, 'gems', '😎', 'tag', 'Meme lord'),
   ('helper-tag', 'Helpful', 'A friendly hand when you need one.', 'Tags', 180, 'coins', '🤝', 'tag', 'Helpful'),
   ('chill-vibes-tag', 'Chill vibes', 'Relax and enjoy the conversation.', 'Tags', 100, 'coins', '🌿', 'tag', 'Chill vibes'),
-  ('team-player-tag', 'Team player', 'Better together.', 'Tags', 155, 'chatpoints', '🧩', 'tag', 'Team player'),
+  ('team-player-tag', 'Team player', 'Better together.', 'Tags', 155, 'gems', '🧩', 'tag', 'Team player'),
   ('chat-champion-title', 'Chat Champion', 'A champion of good conversation.', 'Titles', 275, 'coins', '🏆', 'title', 'Chat Champion'),
   ('kindness-keeper-title', 'Kindness Keeper', 'Always making room for others.', 'Titles', 240, 'coins', '💛', 'title', 'Kindness Keeper'),
   ('veteran-title', 'Chat Veteran', 'A familiar face around the community.', 'Titles', 12, 'gems', '🎖️', 'title', 'Chat Veteran'),
@@ -1069,7 +1138,7 @@ values
   ('cosmic-explorer-title', 'Cosmic Explorer', 'Exploring every corner of the galaxy.', 'Titles', 16, 'gems', '🚀', 'title', 'Cosmic Explorer'),
   ('brainy-bunch-title', 'Big Brain', 'Ideas for days.', 'Titles', 220, 'coins', '🧠', 'title', 'Big Brain'),
   ('speed-typer-title', 'Speed Typer', 'Fast fingers, friendly messages.', 'Titles', 260, 'coins', '⌨️', 'title', 'Speed Typer'),
-  ('creative-soul-title', 'Creative Soul', 'Always making something wonderful.', 'Titles', 280, 'chatpoints', '✨', 'title', 'Creative Soul'),
+  ('creative-soul-title', 'Creative Soul', 'Always making something wonderful.', 'Titles', 280, 'gems', '✨', 'title', 'Creative Soul'),
   ('good-friend-title', 'Good Friend', 'Someone everyone is glad to see.', 'Titles', 300, 'coins', '🫶', 'title', 'Good Friend'),
   ('comet-chaser-title', 'Comet Chaser', 'A little sparkle goes a long way.', 'Titles', 18, 'gems', '☄️', 'title', 'Comet Chaser'),
   ('social-butterfly-title', 'Social Butterfly', 'Making friends in every channel.', 'Titles', 325, 'coins', '🦋', 'title', 'Social Butterfly'),
