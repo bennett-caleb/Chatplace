@@ -31,6 +31,7 @@ let leaderboardFilter = "All members";
 let staffTab = "Members";
 let authMode = "login";
 let authMessage = "";
+let authEmail = "";
 let messageSubscription;
 let presenceSubscription;
 let pendingLoad = false;
@@ -79,7 +80,7 @@ function renderAuth(message = authMessage) {
       ${message ? `<div class="auth-notice">${escapeHTML(message)}</div>` : ""}
       <form id="auth-form">
         ${authMode === "signup" ? `<div class="form-field"><label for="auth-username">Display name</label><input id="auth-username" name="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_ ]+" autocomplete="username" required placeholder="Letters, numbers, spaces, underscores" /></div>` : ""}
-        <div class="form-field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" /></div>
+        <div class="form-field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" value="${escapeHTML(authEmail)}" autocomplete="email" required placeholder="you@example.com" /></div>
         <div class="form-field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" minlength="8" autocomplete="${authMode === "login" ? "current-password" : "new-password"}" required placeholder="At least 8 characters" /></div>
         <button class="primary-button auth-submit" type="submit">${authMode === "login" ? "Sign in to ChatPlace" : "Create your account"}</button>
       </form>
@@ -89,6 +90,9 @@ function renderAuth(message = authMessage) {
     authMessage = "";
     renderAuth();
   }));
+  $("#auth-email")?.addEventListener("input", (event) => {
+    authEmail = event.currentTarget.value;
+  });
   $("#auth-form")?.addEventListener("submit", authenticate);
 }
 
@@ -96,6 +100,7 @@ async function authenticate(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   const email = String(form.get("email") || "").trim();
+  authEmail = email;
   const password = String(form.get("password") || "");
   const submit = $(".auth-submit");
   submit.disabled = true;
@@ -123,7 +128,14 @@ async function authenticate(event) {
   } catch (error) {
     showError(error, "Could not authenticate.");
     authMessage = error.message || "Could not authenticate.";
-    renderAuth();
+    let notice = $("#auth-error");
+    if (!notice) {
+      notice = document.createElement("div");
+      notice.id = "auth-error";
+      notice.className = "auth-notice";
+      $("#auth-form")?.prepend(notice);
+    }
+    if (notice) notice.textContent = authMessage;
   } finally {
     if (submit.isConnected) submit.disabled = false;
   }
