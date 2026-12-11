@@ -31,13 +31,19 @@ let leaderboardFilter = "All members";
 let staffTab = "Members";
 let authMode = "login";
 let authMessage = "";
-let authEmail = "";
+let authUsername = "";
 let messageSubscription;
 let presenceSubscription;
 let pendingLoad = false;
 
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
+
+function authEmailForUsername(username) {
+  const normalized = username.trim().toLowerCase();
+  const encoded = btoa(normalized).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return `user-${encoded}@users.chatplace.invalid`;
+}
 
 function toast(message) {
   const element = document.createElement("div");
@@ -79,19 +85,18 @@ function renderAuth(message = authMessage) {
       <div class="auth-tabs"><button class="filter-chip ${authMode === "login" ? "active" : ""}" data-auth-mode="login">Sign in</button><button class="filter-chip ${authMode === "signup" ? "active" : ""}" data-auth-mode="signup">Create account</button></div>
       ${message ? `<div class="auth-notice">${escapeHTML(message)}</div>` : ""}
       <form id="auth-form">
-        ${authMode === "signup" ? `<div class="form-field"><label for="auth-username">Display name</label><input id="auth-username" name="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_ ]+" autocomplete="username" required placeholder="Letters, numbers, spaces, underscores" /></div>` : ""}
-        <div class="form-field"><label for="auth-email">Email</label><input id="auth-email" name="email" type="email" value="${escapeHTML(authEmail)}" autocomplete="email" required placeholder="you@example.com" /></div>
+        <div class="form-field"><label for="auth-username">Username</label><input id="auth-username" name="username" value="${escapeHTML(authUsername)}" minlength="3" maxlength="24" pattern="[A-Za-z0-9_ ]+" autocomplete="username" required placeholder="Letters, numbers, spaces, underscores" /></div>
         <div class="form-field"><label for="auth-password">Password</label><input id="auth-password" name="password" type="password" minlength="8" autocomplete="${authMode === "login" ? "current-password" : "new-password"}" required placeholder="At least 8 characters" /></div>
         <button class="primary-button auth-submit" type="submit">${authMode === "login" ? "Sign in to ChatPlace" : "Create your account"}</button>
       </form>
-      <p class="auth-footnote">Anyone can join with the link. New accounts start as Members.</p>`;
+      <p class="auth-footnote">Username and password only. Save your password—email recovery is not available.</p>`;
   $$("[data-auth-mode]").forEach((button) => button.addEventListener("click", () => {
     authMode = button.dataset.authMode;
     authMessage = "";
     renderAuth();
   }));
-  $("#auth-email")?.addEventListener("input", (event) => {
-    authEmail = event.currentTarget.value;
+  $("#auth-username")?.addEventListener("input", (event) => {
+    authUsername = event.currentTarget.value;
   });
   $("#auth-form")?.addEventListener("submit", authenticate);
 }
@@ -99,25 +104,35 @@ function renderAuth(message = authMessage) {
 async function authenticate(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
-  const email = String(form.get("email") || "").trim();
-  authEmail = email;
+  const username = String(form.get("username") || "").trim();
+  authUsername = username;
+  if (!/^[A-Za-z0-9_ ]{3,24}$/.test(username) || /  +/.test(username)) {
+    toast("Use 3–24 letters, numbers, spaces, or underscores. Avoid double spaces.");
+    return;
+  }
+  const email = authEmailForUsername(username);
   const password = String(form.get("password") || "");
   const submit = $(".auth-submit");
   submit.disabled = true;
   submit.textContent = "Please wait…";
   try {
     if (authMode === "signup") {
-      const username = String(form.get("username") || "").trim();
       const { data, error } = await db.auth.signUp({
         email,
         password,
-        options: { data: { username }, emailRedirectTo: new URL(".", window.location.href).href },
+        options: { data: { username } },
       });
       if (error) throw error;
       if (!data.session) {
-        authMessage = "Account created. Check your email to confirm the address, then sign in.";
-        authMode = "login";
-        renderAuth();
+        authMessage = "Account created, but email confirmation is still enabled in Supabase. Turn it off to use username and password.";
+        let notice = $("#auth-error");
+        if (!notice) {
+          notice = document.createElement("div");
+          notice.id = "auth-error";
+          notice.className = "auth-notice";
+          $("#auth-form")?.prepend(notice);
+        }
+        if (notice) notice.textContent = authMessage;
       } else {
         authMessage = "Your account is ready.";
       }
