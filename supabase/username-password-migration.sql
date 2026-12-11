@@ -1,10 +1,10 @@
 -- Run in Supabase SQL Editor before using the username-only login build.
 -- This permanently removes existing users and their related community data.
 -- Existing accounts cannot log in after this migration and must re-register.
+-- Clear any avatar files from the Storage dashboard after running this query.
 
 begin;
 
-delete from storage.objects where bucket_id = 'avatars';
 delete from public.moderation_actions;
 delete from public.rank_applications;
 update public.channels set created_by = null;
