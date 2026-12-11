@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 
-const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder", "Founder"];
+const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder", "Founder"];
 const SHOP_CATEGORIES = ["All", "Tags", "Titles", "Name colors", "Name effects", "Extras"];
 const AUTH_ALIAS_DOMAIN = "example.com";
 const LEGACY_AUTH_ALIAS_DOMAIN = "users.chatplace.invalid";
@@ -80,6 +80,7 @@ let migrationNoticeShown = false;
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
 const isFounder = () => profile?.rank === "Founder";
+const canLockChat = () => rankLevel(profile?.rank) >= rankLevel("Advisor");
 const canSendCurrentChannel = () => currentChannel === "staffchat" ? isStaff() : !chatLocked;
 
 function authEmailForUsername(username, domain = AUTH_ALIAS_DOMAIN) {
@@ -588,13 +589,14 @@ function renderView() {
   else if (activeView === "friends") root.innerHTML = renderFriends();
   if (activeView === "chat") renderRightbar();
   bindViewEvents();
+  bindMessagesListEvents();
 }
 
 function renderChat() {
   const channelExists = channels.some((channel) => channel.slug === currentChannel);
   const composerDisabled = !channelExists
     || (currentChannel === "staffchat" && !isStaff())
-    || (chatLocked && currentChannel !== "staffchat" && !isStaff());
+    || (chatLocked && currentChannel !== "staffchat");
   const query = $("#search-input").value.trim().toLowerCase();
   const replyingTo = messages.find((message) => message.id === replyTargetId);
   const visibleMessages = messages.filter((message) => !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query));
@@ -650,12 +652,12 @@ function renderMessage(message) {
 async function loadMessages() {
   let result = await db.from("messages")
     .select("id,channel,author_id,content,created_at,reply_to_id,image_url,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
-    .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
+    .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(60);
   if (result.error && isMissingDatabaseFeature(result.error)) {
     messageExtensionsReady = false;
     result = await db.from("messages")
       .select("id,channel,author_id,content,created_at,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
-      .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
+      .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(60);
   } else {
     messageExtensionsReady = !result.error;
   }
@@ -710,14 +712,14 @@ function appendMessage(row) {
   const replyTarget = row.reply_to_id ? messages.find((message) => message.id === row.reply_to_id) : null;
   messages = [...messages, { ...row, reply_to: row.reply_to || (replyTarget ? { content: replyTarget.content, profiles: { username: replyTarget.author.username } } : null), author }]
     .sort((left, right) => new Date(left.created_at) - new Date(right.created_at))
-    .slice(-100);
+    .slice(-60);
   if (row.image_url && !row.image_url.startsWith("https://")) {
     void signStorageImage("chat-media", row.image_url)
       .then((signedUrl) => {
         const message = messages.find((entry) => entry.id === row.id);
         if (!message) return;
         message.image_url = signedUrl;
-        if (activeView === "chat") renderChatPreservingPosition();
+        if (activeView === "chat") renderMessagesListInPlace();
       })
       .catch((error) => showError(error, "Could not load this chat image."));
   }
@@ -732,14 +734,14 @@ function appendMessage(row) {
         profiles.push(data);
         const message = messages.find((entry) => entry.id === row.id);
         if (message) message.author = data;
-        if (activeView === "chat") renderChatPreservingPosition();
+        if (activeView === "chat") renderMessagesListInPlace();
       })
       .catch((error) => showError(error, "Could not load this message author."))
       .finally(() => profileLookupIds.delete(row.author_id));
   }
   if (!inventoryLoadedUserIds.has(author.id)) {
     void loadInventoryForUsers([author.id])
-      .then(() => { if (activeView === "chat") renderChatPreservingPosition(); })
+      .then(() => { if (activeView === "chat") renderMessagesListInPlace(); })
       .catch((error) => showError(error, "Could not load this member's shop items."));
   }
   return true;
@@ -759,6 +761,44 @@ function updateJumpButton() {
   if (!messageList || !button) return;
   const atBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
   button.classList.toggle("hidden", atBottom);
+}
+
+function renderMessagesListInPlace() {
+  const messageList = $("#messages-list");
+  if (!messageList || activeView !== "chat") return;
+  const previousScrollTop = messageList.scrollTop;
+  const wasNearBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+  const query = $("#search-input").value.trim().toLowerCase();
+  const visibleMessages = messages.filter((message) =>
+    !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query)
+  );
+  messageList.innerHTML = `<div class="date-divider">RECENT MESSAGES</div>
+    ${visibleMessages.map(renderMessage).join("")}
+    ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}`;
+  if (wasNearBottom) scrollToLatest(false);
+  else {
+    messageList.scrollTop = previousScrollTop;
+    updateJumpButton();
+  }
+  bindMessagesListEvents();
+}
+
+function bindMessagesListEvents() {
+  const messageList = $("#messages-list");
+  if (!messageList) return;
+  $$("[data-delete-message]", messageList).forEach((button) =>
+    button.addEventListener("click", () => deleteChatMessage(button.dataset.deleteMessage))
+  );
+  $$("[data-reply-message]", messageList).forEach((button) =>
+    button.addEventListener("click", () => {
+      replyTargetId = Number(button.dataset.replyMessage);
+      renderChatPreservingPosition();
+      $("#message-input")?.focus();
+    })
+  );
+  $$("[data-profile-id]", messageList).forEach((button) =>
+    button.addEventListener("click", () => openMemberProfile(button.dataset.profileId))
+  );
 }
 
 function renderChatPreservingPosition() {
@@ -786,24 +826,8 @@ async function subscribeMessages() {
     .on("postgres_changes", {
       event: "INSERT", schema: "public", table: "messages", filter: `channel=eq.${currentChannel}`,
     }, (payload) => {
-      const input = $("#message-input");
-      const draft = input?.value || "";
-      const hadFocus = document.activeElement === input;
-      const messageList = $("#messages-list");
-      const wasNearBottom = messageList && messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
-      const previousScrollTop = messageList?.scrollTop || 0;
       const added = appendMessage(payload.new);
-      if (added && activeView === "chat") {
-        renderView();
-        const currentInput = $("#message-input");
-        currentInput.value = draft;
-        if (hadFocus) currentInput.focus();
-        if (wasNearBottom) scrollToLatest(false);
-        else {
-          $("#messages-list").scrollTop = previousScrollTop;
-          updateJumpButton();
-        }
-      }
+      if (added && activeView === "chat") renderMessagesListInPlace();
     })
     .on("postgres_changes", {
       event: "DELETE", schema: "public", table: "messages",
@@ -811,7 +835,7 @@ async function subscribeMessages() {
       const remaining = messages.filter((message) => message.id !== payload.old.id);
       if (remaining.length !== messages.length) {
         messages = remaining;
-        if (activeView === "chat") renderView();
+        if (activeView === "chat") renderMessagesListInPlace();
       }
     })
     .on("postgres_changes", {
@@ -960,7 +984,7 @@ function renderLeaderboard() {
 function renderApplications() {
   const ownApplication = applications.some((application) => application.applicant_id === profile.id && application.status === "Pending");
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Grow with us</div><h1 class="page-title">Rank applications</h1><p class="page-description">Want to help make this community even better? Tell us what you'd bring to the team.</p></div><button class="primary-button" data-action="apply" ${ownApplication ? "disabled" : ""}>${ownApplication ? "Application pending" : "＋ Apply for a rank"}</button></div>
-    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>Homie · Right Hand Man · GF · VIP · Moderator · Manager · Admin · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
+    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>Homie · Right Hand Man · GF · VIP · Moderator · Admin · Manager · Advisor · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
     <div class="application-list">${applications.length ? applications.map(renderApplication).join("") : '<div class="empty-state">No applications yet. Ready to take the first step?</div>'}</div></section>`;
 }
 
@@ -1617,7 +1641,7 @@ function renderStaff() {
     <div class="command-row"><code>/ban name 1d reason</code><span>Temporarily block access for up to 30 days.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/unmute name reason</code><span>Remove an active mute.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/unban name reason</code><span>Remove an active ban.</span><small>Moderator+</small></div>
-    <div class="command-row"><code>/lockchat</code><span>Pause or resume public chat. Staff can still use #staffchat.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/lockchat</code><span>Pause or resume public chat. Staff can still use #staffchat.</span><small>Advisor+</small></div>
     <div class="command-row"><code>/staffnotice &lt;message&gt;</code><span>Post a staff notice to the current channel.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/announce &lt;message&gt;</code><span>Post a community announcement.</span><small>Manager+</small></div>
   </div>`;
@@ -1639,15 +1663,14 @@ function renderStaff() {
 
 function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
-    <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
-    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady && canLockChat() ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
+    <div class="staff-warning"><strong>Staff note:</strong> Advisors assist the Founder. Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
+    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
 }
 
 function bindViewEvents() {
   $("#message-form")?.addEventListener("submit", sendMessage);
-  $$("[data-delete-message]").forEach((button) => button.addEventListener("click", () => deleteChatMessage(button.dataset.deleteMessage)));
   $("#message-input")?.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
@@ -1689,11 +1712,6 @@ function bindViewEvents() {
   $("#attach-chat-image")?.addEventListener("click", () => $("#chat-media-upload").click());
   $("#remove-chat-image")?.addEventListener("click", () => { chatMediaFile = null; renderView(); });
   $("#cancel-reply")?.addEventListener("click", () => { replyTargetId = null; renderView(); $("#message-input")?.focus(); });
-  $$("[data-reply-message]").forEach((button) => button.addEventListener("click", () => {
-    replyTargetId = Number(button.dataset.replyMessage);
-    renderView();
-    $("#message-input")?.focus();
-  }));
   $$("[data-business-buy]").forEach((button) => button.addEventListener("click", () => buyTycoonBusiness(button.dataset.businessBuy)));
   $$("[data-tycoon-tab]").forEach((button) => button.addEventListener("click", () => {
     tycoonTab = button.dataset.tycoonTab;
@@ -1746,7 +1764,6 @@ function bindViewEvents() {
   $$("[data-solitaire-target]").forEach((target) => target.addEventListener("click", () => {
     if (solitaireSelection && moveSolitaireSelection(target.dataset.solitaireTarget, Number(target.dataset.pile))) renderView();
   }));
-  $$("[data-profile-id]").forEach((button) => button.addEventListener("click", () => openMemberProfile(button.dataset.profileId)));
   $$("[data-friend-action]").forEach((button) => button.addEventListener("click", () => handleFriendAction(button.dataset.friendAction, button.dataset.user, button.dataset.request)));
   $$("[data-open-dm]").forEach((button) => button.addEventListener("click", () => openDirectMessage(button.dataset.openDm)));
   $$("[data-manage-rules]").forEach((button) => button.addEventListener("click", openCommunityRules));
@@ -1778,7 +1795,7 @@ async function refreshCommunityAndView() {
 }
 
 async function toggleChatLock() {
-  if (!isStaff()) return toast("Only Moderators and above can lock public chat.");
+  if (!canLockChat()) return toast("Only Advisors and above can lock public chat.");
   if (!chatControlReady) return toast("Run supabase/community-update.sql to enable chat controls.");
   const { data, error } = await db.rpc("toggle_chat_lock");
   if (error) return showError(error, "Could not change the chat lock.");
@@ -1831,13 +1848,16 @@ async function sendMessage(event) {
   }
   try {
     const added = appendMessage(data);
+    const currentInput = $("#message-input");
+    const draftAfterSend = currentInput?.value.trim() === content ? "" : (currentInput?.value || "");
+    const composerChanged = Boolean(chatMediaFile || replyTargetId);
     chatMediaFile = null;
     replyTargetId = null;
-    if (added && activeView === "chat") renderView();
-    const currentInput = $("#message-input");
-    if (currentInput) {
-      currentInput.value = "";
-      currentInput.focus();
+    if ((added || composerChanged) && activeView === "chat") renderView();
+    const refreshedInput = $("#message-input");
+    if (refreshedInput) {
+      refreshedInput.value = draftAfterSend;
+      refreshedInput.focus();
     }
     if (wasNearBottom) scrollToLatest();
     else {
@@ -1854,12 +1874,13 @@ async function runCommand(raw) {
   const args = raw.trim().split(/\s+/).slice(1);
   if (command === "/help") {
     toast(isStaff()
-      ? "Commands: /me, /hi [preview], /rankapp, /lockchat, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
+      ? `Commands: /me, /hi [preview], /rankapp, ${canLockChat() ? "/lockchat, " : ""}/warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce.`
       : "Commands: /me, /hi [preview], /rankapp.");
     return;
   }
   if (command === "/lockchat") {
     if (args.length) return toast("Use /lockchat to toggle public chat.");
+    if (!canLockChat()) return toast("Only Advisors and above can lock public chat.");
     return toggleChatLock();
   }
   if (command === "/hi") {
@@ -1967,7 +1988,7 @@ function openApplicationForm() {
   if (applications.some((application) => application.applicant_id === profile.id && application.status === "Pending")) {
     return toast("You already have a pending rank application.");
   }
-  const rankOptions = ["Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder"]
+  const rankOptions = ["Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder"]
     .filter((rank) => rankLevel(rank) > rankLevel(profile.rank))
     .map((rank) => `<option>${rank}</option>`).join("");
   if (!rankOptions) return toast("You are already at the highest rank.");

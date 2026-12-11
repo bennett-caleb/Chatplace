@@ -7,12 +7,12 @@ alter table public.profiles
   drop constraint if exists profiles_rank_check;
 alter table public.profiles
   add constraint profiles_rank_check
-  check (rank in ('Member', 'Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Manager', 'Admin', 'Co-Founder', 'Founder'));
+  check (rank in ('Member', 'Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Admin', 'Manager', 'Advisor', 'Co-Founder', 'Founder'));
 alter table public.rank_applications
   drop constraint if exists rank_applications_desired_rank_check;
 alter table public.rank_applications
   add constraint rank_applications_desired_rank_check
-  check (desired_rank in ('Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Manager', 'Admin', 'Co-Founder'));
+  check (desired_rank in ('Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Admin', 'Manager', 'Advisor', 'Co-Founder'));
 
 create or replace function public.rank_level(value text)
 returns integer
@@ -23,9 +23,20 @@ as $$
   select case value
     when 'Member' then 1 when 'Homie' then 2 when 'Right Hand Man' then 3
     when 'GF' then 4 when 'VIP' then 5 when 'Moderator' then 6
-    when 'Manager' then 7 when 'Admin' then 8 when 'Co-Founder' then 9
-    when 'Founder' then 10 else 0
+    when 'Admin' then 7 when 'Manager' then 8 when 'Advisor' then 9
+    when 'Co-Founder' then 10 when 'Founder' then 11 else 0
   end
+$$;
+
+create or replace function public.can_review_applications()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.is_current_user_active()
+    and public.current_rank_level() >= public.rank_level('Manager')
 $$;
 
 do $$
@@ -35,10 +46,28 @@ begin
   select pg_get_functiondef('public.assign_member_rank(uuid, text)'::regprocedure)
     into function_definition;
   if position('not between 1 and 9' in function_definition) > 0 then
-    function_definition := replace(function_definition, 'not between 1 and 9', 'not between 1 and 10');
+    function_definition := replace(function_definition, 'not between 1 and 9', 'not between 1 and 11');
     execute function_definition;
-  elsif position('not between 1 and 10' in function_definition) = 0 then
-    raise exception 'Could not extend the rank-assignment guard for Admin.';
+  elsif position('not between 1 and 10' in function_definition) > 0 then
+    function_definition := replace(function_definition, 'not between 1 and 10', 'not between 1 and 11');
+    execute function_definition;
+  elsif position('not between 1 and 11' in function_definition) = 0 then
+    raise exception 'Could not update the rank-assignment guard for Advisor.';
+  end if;
+end
+$$;
+
+do $$
+declare
+  function_definition text;
+begin
+  select pg_get_functiondef('public.enforce_message_rate_limit()'::regprocedure)
+    into function_definition;
+  if position('current_rank_level() < 7' in function_definition) > 0 then
+    function_definition := replace(function_definition, 'current_rank_level() < 7', 'current_rank_level() < 8');
+    execute function_definition;
+  elsif position('current_rank_level() < 8' in function_definition) = 0 then
+    raise exception 'Could not update the Manager announcement permission.';
   end if;
 end
 $$;
@@ -52,6 +81,40 @@ grant update (chat_background) on public.profiles to authenticated;
 alter table public.messages
   add column if not exists reply_to_id bigint references public.messages(id) on delete set null,
   add column if not exists image_url text;
+create or replace function public.retain_recent_channel_messages()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.messages
+  where channel = new.channel
+    and id not in (
+      select id
+      from public.messages
+      where channel = new.channel
+      order by created_at desc, id desc
+      limit 60
+    );
+  return null;
+end
+$$;
+drop trigger if exists retain_recent_channel_messages on public.messages;
+create trigger retain_recent_channel_messages
+  after insert on public.messages
+  for each row execute function public.retain_recent_channel_messages();
+with ranked_messages as (
+  select id, row_number() over (
+    partition by channel
+    order by created_at desc, id desc
+  ) as message_number
+  from public.messages
+)
+delete from public.messages old_message
+using ranked_messages
+where old_message.id = ranked_messages.id
+  and ranked_messages.message_number > 60;
 alter table public.messages
   drop constraint if exists messages_image_url_check;
 alter table public.messages
@@ -220,7 +283,7 @@ as $$
       select 1 from public.chat_control settings
       where settings.id = true
         and (
-          (target_channel = 'staffchat' and public.current_rank_level() >= 6)
+          (target_channel = 'staffchat' and public.current_rank_level() >= public.rank_level('Moderator'))
           or (target_channel <> 'staffchat' and not settings.is_locked)
         )
     )
@@ -237,8 +300,9 @@ as $$
 declare
   current_lock boolean;
 begin
-  if not public.is_current_user_active() or public.current_rank_level() < 6 then
-    raise exception 'Only active staff can lock or unlock chat.' using errcode = '42501';
+  if not public.is_current_user_active()
+    or public.current_rank_level() < public.rank_level('Advisor') then
+    raise exception 'Only active Advisors and above can lock or unlock chat.' using errcode = '42501';
   end if;
   select is_locked into current_lock
     from public.chat_control where id = true for update;
@@ -625,6 +689,29 @@ values
   ('boss-breaker-tag', 'Boss breaker', 'Ready for the next big challenge.', 'Tags', 250, 'chatpoints', '🐲', 'tag', 'Boss breaker'),
   ('star-catcher-tag', 'Star catcher', 'Collecting little moments of wonder.', 'Tags', 18, 'gems', '🌠', 'tag', 'Star catcher'),
   ('kind-vibes-tag', 'Kind vibes', 'Good energy is always in style.', 'Tags', 210, 'coins', '🫧', 'tag', 'Kind vibes')
+on conflict (id) do nothing;
+
+insert into public.tycoon_businesses (id, name, description, icon, base_cost, income_per_second) values
+  ('corner-shop-market', 'Neighborhood Market', 'A bigger corner shop with fresh local goods.', '🏪', 1510000000, 77000),
+  ('corner-shop-bakery', 'Corner Bakery', 'Warm bread brings the whole neighborhood in.', '🥖', 1530000000, 78000),
+  ('corner-shop-pharmacy', 'Neighborhood Pharmacy', 'Everyday essentials, always close by.', '💊', 1550000000, 79000),
+  ('corner-shop-cafe', 'Corner Cafe', 'A friendly place for a quick coffee.', '🥐', 1570000000, 80000),
+  ('corner-shop-florist', 'Corner Florist', 'Fresh flowers for every doorstep.', '💐', 1590000000, 81000),
+  ('corner-shop-pet-store', 'Pet Supply Shop', 'Treats and toys for every local pet.', '🐾', 1610000000, 82000),
+  ('corner-shop-hardware', 'Hardware Shop', 'Tools and supplies for home projects.', '🔨', 1630000000, 83000),
+  ('corner-shop-bookshop', 'Corner Bookshop', 'A cozy shelf for every kind of reader.', '📚', 1650000000, 84000),
+  ('corner-shop-grocery', 'Fresh Grocery', 'Local produce keeps the shelves moving.', '🥬', 1670000000, 85000),
+  ('corner-shop-ice-cream', 'Ice Cream Counter', 'Cool treats for sunny afternoons.', '🍦', 1690000000, 86000),
+  ('corner-shop-toy-store', 'Toy Shop', 'Small surprises make big smiles.', '🧸', 1710000000, 87000),
+  ('corner-shop-computer', 'Computer Shop', 'Repairs and upgrades for the whole block.', '🖥️', 1730000000, 88000),
+  ('corner-shop-tailor', 'Neighborhood Tailor', 'A perfect fit for every customer.', '🧵', 1750000000, 89000),
+  ('corner-shop-laundry', 'Laundry and Cleaners', 'Fresh clothes, dependable service.', '🧺', 1770000000, 90000),
+  ('corner-shop-bike', 'Bike Shop', 'Keep the neighborhood rolling on two wheels.', '🚲', 1790000000, 91000),
+  ('corner-shop-deli', 'Corner Deli', 'Sandwiches made fresh throughout the day.', '🥪', 1810000000, 92000),
+  ('corner-shop-market-hall', 'Market Hall', 'A lively collection of neighborhood stalls.', '🛍️', 1830000000, 93000),
+  ('corner-shop-mini-mall', 'Mini Mall', 'A whole row of favorite local stores.', '🏬', 1850000000, 94000),
+  ('corner-shop-superstore', 'Community Superstore', 'Everything the neighborhood needs in one stop.', '🛒', 1870000000, 95000),
+  ('corner-shop-emporium', 'Corner Shop Emporium', 'Your original shop grows into a local landmark.', '✨', 1890000000, 96000)
 on conflict (id) do nothing;
 
 alter table public.tycoon_states

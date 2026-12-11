@@ -73,6 +73,7 @@ button { color: inherit; }
 .rank-tag.gf { color: #f2a9c5; background: #442b3b; }
 .rank-tag.co-founder { color: #b6a4ff; background: #302a48; }
 .rank-tag.admin { color: #ffb987; background: #493328; }
+.rank-tag.advisor { color: #fff0a8; background: #4a4324; }
 .user-menu { color: #7d7e8a; letter-spacing: 1px; }
 .sidebar-credit { text-align: center; color: #737480; font-size: 9px; padding: 1px 0 2px; }
 .sidebar-credit strong { color: #a4a4b0; font-weight: 600; }
