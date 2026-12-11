@@ -142,16 +142,12 @@ begin
     coalesce(new.raw_user_meta_data ->> 'username', ''),
     '[^A-Za-z0-9_ ]', '', 'g'
   ), '  +', ' ', 'g'));
-  if char_length(requested_name) < 3 then
-    requested_name := 'member_' || substr(replace(new.id::text, '-', ''), 1, 8);
+  if char_length(requested_name) not between 3 and 24
+    or requested_name !~ '^[A-Za-z0-9_ ]+$' then
+    raise exception 'Choose a username with 3-24 letters, numbers, spaces, or underscores.';
   end if;
-  begin
-    insert into public.profiles (id, username)
-    values (new.id, substr(requested_name, 1, 24));
-  exception when unique_violation then
-    insert into public.profiles (id, username)
-    values (new.id, 'member_' || substr(replace(new.id::text, '-', ''), 1, 8));
-  end;
+  insert into public.profiles (id, username)
+  values (new.id, requested_name);
   return new;
 end
 $$;
@@ -441,7 +437,8 @@ revoke all on public.profiles, public.channels, public.messages, public.rank_app
   public.moderation_actions, public.shop_items, public.inventory from anon, authenticated;
 grant select on public.profiles, public.channels, public.messages, public.rank_applications,
   public.moderation_actions, public.shop_items, public.inventory to authenticated;
-grant update (username, avatar_url) on public.profiles to authenticated;
+revoke update (username, avatar_url) on public.profiles from authenticated;
+grant update (avatar_url) on public.profiles to authenticated;
 grant insert (channel, author_id, content) on public.messages to authenticated;
 grant insert (applicant_id, desired_rank, answer) on public.rank_applications to authenticated;
 
