@@ -126,6 +126,10 @@ button { color: inherit; }
 .chat-head-actions { display: flex; gap: 7px; }
 .chat-head-actions button { background: transparent; border: 1px solid #30313b; border-radius: 7px; color: #a5a5b0; padding: 6px 9px; font-size: 10px; cursor: pointer; }
 .chat-head-actions button:hover { color: white; border-color: #51466d; }
+.chat-lock-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 9px 25px; border-bottom: 1px solid #594334; background: #30251f; color: #f0c99a; font-size: 10px; }
+.chat-lock-banner strong { color: #ffe2b7; }
+.chat-lock-banner button { flex: 0 0 auto; }
+.composer textarea:disabled { cursor: not-allowed; opacity: .6; }
 .message-area { position: relative; flex: 1; min-height: 0; }
 .messages { height: 100%; min-height: 0; overflow-y: auto; padding: 19px 25px 10px; }
 .messages.chat-bg-aurora { background: radial-gradient(ellipse at 12% 10%, #253a4a99, transparent 48%), #171a24; }

@@ -55,6 +55,7 @@ let authMessage = "";
 let authUsername = "";
 let messageSubscription;
 let hiSubscription;
+let chatControlSubscription;
 let dmSubscription;
 let presenceSubscription;
 let notificationSubscription;
@@ -70,6 +71,8 @@ let dmPeer = null;
 let dmMediaFile = null;
 let lastHiAnnouncementId = null;
 let communityUpdateReady = false;
+let chatControlReady = false;
+let chatLocked = false;
 let friendsFeatureReady = false;
 let messageExtensionsReady = false;
 let migrationNoticeShown = false;
@@ -77,6 +80,7 @@ let migrationNoticeShown = false;
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
 const isFounder = () => profile?.rank === "Founder";
+const canSendCurrentChannel = () => currentChannel === "staffchat" ? isStaff() : !chatLocked;
 
 function authEmailForUsername(username, domain = AUTH_ALIAS_DOMAIN) {
   const normalized = username.trim().toLowerCase();
@@ -240,6 +244,10 @@ async function closeRealtime() {
     await db.removeChannel(hiSubscription);
     hiSubscription = null;
   }
+  if (chatControlSubscription) {
+    await db.removeChannel(chatControlSubscription);
+    chatControlSubscription = null;
+  }
   if (dmSubscription) {
     await db.removeChannel(dmSubscription);
     dmSubscription = null;
@@ -264,6 +272,8 @@ async function onSession(nextSession) {
     profiles = [];
     messages = [];
     notifications = [];
+    chatLocked = false;
+    chatControlReady = false;
     memberInventories = [];
     inventory = [];
     inventoryLoadedUserIds = new Set();
@@ -307,6 +317,7 @@ async function onSession(nextSession) {
     await loadCommunity();
     await subscribePresence();
     await subscribeMessages();
+    if (chatControlReady) await subscribeChatControl();
     if (communityUpdateReady) await subscribeHiAnnouncements();
     else if (!migrationNoticeShown) {
       migrationNoticeShown = true;
@@ -336,6 +347,7 @@ async function loadCommunity() {
     db.from("inventory").select("user_id,item_id,purchased_at").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
     db.from("community_rules").select("id").eq("id", true).maybeSingle(),
     db.from("friendships").select("id,requester_id,recipient_id,status,created_at").or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`).order("created_at", { ascending: false }),
+    db.from("chat_control").select("is_locked").eq("id", true).maybeSingle(),
   ]);
   const failed = results.slice(0, 5).find((result) => result.error);
   if (failed) throw failed.error;
@@ -345,6 +357,10 @@ async function loadCommunity() {
   const friendshipsResult = results[6];
   if (friendshipsResult.error && !isMissingDatabaseFeature(friendshipsResult.error)) throw friendshipsResult.error;
   friendsFeatureReady = communityUpdateReady && !friendshipsResult.error;
+  const chatControlResult = results[7];
+  if (chatControlResult.error && !isMissingDatabaseFeature(chatControlResult.error)) throw chatControlResult.error;
+  chatControlReady = !chatControlResult.error;
+  chatLocked = chatControlResult.data?.is_locked === true;
   [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
   memberInventories = [
     ...memberInventories.filter((item) => item.user_id !== profile.id),
@@ -477,8 +493,9 @@ async function deleteChannel(slug) {
 }
 
 function renderSidebarChannels() {
-  $(".channel-list").innerHTML = channels.map((channel) =>
-    `<div class="channel-row"><button class="channel ${channel.slug === currentChannel ? "active" : ""}" data-channel="${escapeHTML(channel.slug)}"><span>#</span> ${escapeHTML(channel.slug)}</button>${rankLevel(profile?.rank) >= rankLevel("Admin") && channel.slug !== "general" ? `<button class="channel-delete" data-delete-channel="${escapeHTML(channel.slug)}" aria-label="Delete ${escapeHTML(channel.slug)} channel" title="Delete channel">×</button>` : ""}</div>`
+  const visibleChannels = channels.filter((channel) => channel.slug !== "staffchat" || isStaff());
+  $(".channel-list").innerHTML = visibleChannels.map((channel) =>
+    `<div class="channel-row"><button class="channel ${channel.slug === currentChannel ? "active" : ""}" data-channel="${escapeHTML(channel.slug)}"><span>#</span> ${escapeHTML(channel.slug)}</button>${rankLevel(profile?.rank) >= rankLevel("Admin") && !["general", "staffchat"].includes(channel.slug) ? `<button class="channel-delete" data-delete-channel="${escapeHTML(channel.slug)}" aria-label="Delete ${escapeHTML(channel.slug)} channel" title="Delete channel">×</button>` : ""}</div>`
   ).join("");
   $$(".channel").forEach((button) => button.addEventListener("click", () => selectChannel(button.dataset.channel)));
   $$("[data-delete-channel]").forEach((button) => button.addEventListener("click", () => deleteChannel(button.dataset.deleteChannel)));
@@ -575,13 +592,17 @@ function renderView() {
 
 function renderChat() {
   const channelExists = channels.some((channel) => channel.slug === currentChannel);
+  const composerDisabled = !channelExists
+    || (currentChannel === "staffchat" && !isStaff())
+    || (chatLocked && currentChannel !== "staffchat" && !isStaff());
   const query = $("#search-input").value.trim().toLowerCase();
   const replyingTo = messages.find((message) => message.id === replyTargetId);
   const visibleMessages = messages.filter((message) => !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query));
   return `<section class="chat-layout">
-    <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
+    <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "staffchat" ? "Private channel for staff." : currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
       <div class="chat-head-actions">${communityUpdateReady ? '<button data-chat-action="rules">Community rules</button>' : ""}<button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
     </div>
+    ${chatLocked ? `<div class="chat-lock-banner" role="status"><span>Public chat is paused. Staff can continue in <strong>#staffchat</strong>.</span>${isStaff() && currentChannel !== "staffchat" ? '<button type="button" class="secondary-button" data-open-staffchat>Open staffchat</button>' : ""}</div>` : ""}
     <div class="message-area">
       <div class="messages chat-bg-${escapeHTML(profile.chat_background || "default")}" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
         ${visibleMessages.map(renderMessage).join("")}
@@ -589,8 +610,8 @@ function renderChat() {
       </div>
       <button class="jump-to-latest hidden" id="jump-to-latest" type="button">↓ Jump to latest</button>
     </div>
-    <div class="composer-wrap">${replyTargetId ? `<div class="reply-composer"><span>Replying to <strong>${escapeHTML(replyingTo?.author.username || "message")}</strong> · ${escapeHTML(replyingTo?.content || "Original message unavailable")}</span><button type="button" id="cancel-reply" aria-label="Cancel reply">×</button></div>` : ""}<form class="composer" id="message-form">${messageExtensionsReady ? '<button type="button" class="attach-button" aria-label="Attach image or GIF" title="Attach image or GIF" id="attach-chat-image">＋</button>' : ""}
-      <textarea id="message-input" rows="1" maxlength="1000" placeholder="Message #${escapeHTML(currentChannel)}" aria-label="Write a message" ${!channelExists ? "disabled" : ""}></textarea>
+    <div class="composer-wrap">${replyTargetId ? `<div class="reply-composer"><span>Replying to <strong>${escapeHTML(replyingTo?.author.username || "message")}</strong> · ${escapeHTML(replyingTo?.content || "Original message unavailable")}</span><button type="button" id="cancel-reply" aria-label="Cancel reply">×</button></div>` : ""}<form class="composer" id="message-form">${messageExtensionsReady && canSendCurrentChannel() ? '<button type="button" class="attach-button" aria-label="Attach image or GIF" title="Attach image or GIF" id="attach-chat-image">＋</button>' : ""}
+      <textarea id="message-input" rows="1" maxlength="1000" placeholder="${chatLocked && currentChannel !== "staffchat" ? "Public chat is paused" : currentChannel === "staffchat" ? "Message staff privately" : `Message #${escapeHTML(currentChannel)}`}" aria-label="Write a message" ${composerDisabled ? "disabled" : ""}></textarea>
       <button type="button" class="emoji-button" aria-label="Add a smile" id="emoji-button">☺</button><button class="send-button" aria-label="Send message" type="submit">↑</button>
     </form>${chatMediaFile ? `<div class="attachment-preview">📎 ${escapeHTML(chatMediaFile.name)} <button type="button" id="remove-chat-image" aria-label="Remove attachment">×</button></div>` : ""}<div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn chatpoints ✦</span></div></div>
   </section>`;
@@ -798,6 +819,7 @@ async function subscribeMessages() {
       filter: `id=eq.${profile.id}`,
     }, (payload) => {
       const updatedProfile = payload.new;
+      const previousRank = updatedProfile.id === profile.id ? profile.rank : null;
       const ownIndex = profiles.findIndex((person) => person.id === updatedProfile.id);
       if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...updatedProfile };
       if (updatedProfile.id === profile.id) profile = { ...profile, ...updatedProfile };
@@ -814,6 +836,22 @@ async function subscribeMessages() {
       if (updatedProfile.id === profile.id) {
         if (activeView === "staff" && !isStaff()) activeView = "chat";
         $(".staff-nav").classList.toggle("hidden", !isStaff());
+        if (previousRank !== profile.rank) {
+          if (!isStaff() && currentChannel === "staffchat") {
+            currentChannel = "general";
+            messages = [];
+            replyTargetId = null;
+            renderSidebarChannels();
+            if (activeView === "chat") renderView();
+            void subscribeMessages()
+              .then(() => { if (activeView === "chat") renderView(); })
+              .catch((error) => showError(error, "Could not switch away from the staff channel."));
+          } else {
+            void loadCommunity()
+              .then(() => { renderSidebarChannels(); if (activeView === "chat") renderView(); })
+              .catch((error) => showError(error, "Could not refresh channels after your rank changed."));
+          }
+        }
       }
       if (activeView === "chat") renderRightbar();
       else if (activeView === "staff" || activeView === "leaderboard") renderView();
@@ -849,6 +887,20 @@ async function subscribeHiAnnouncements() {
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("The live /hi connection could not be established.");
+    });
+}
+
+async function subscribeChatControl() {
+  if (chatControlSubscription) await db.removeChannel(chatControlSubscription);
+  chatControlSubscription = db.channel("chatplace-chat-control")
+    .on("postgres_changes", {
+      event: "UPDATE", schema: "public", table: "chat_control", filter: "id=eq.true",
+    }, (payload) => {
+      chatLocked = payload.new.is_locked;
+      if (activeView === "chat" || activeView === "staff") renderView();
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Chat lock status could not connect in real time.");
     });
 }
 
@@ -1565,6 +1617,7 @@ function renderStaff() {
     <div class="command-row"><code>/ban name 1d reason</code><span>Temporarily block access for up to 30 days.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/unmute name reason</code><span>Remove an active mute.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/unban name reason</code><span>Remove an active ban.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/lockchat</code><span>Pause or resume public chat. Staff can still use #staffchat.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/staffnotice &lt;message&gt;</code><span>Post a staff notice to the current channel.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/announce &lt;message&gt;</code><span>Post a community announcement.</span><small>Manager+</small></div>
   </div>`;
@@ -1586,7 +1639,7 @@ function renderStaff() {
 
 function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
     <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
     <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
@@ -1607,6 +1660,8 @@ function bindViewEvents() {
     input.focus();
   });
   $$("[data-open-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.openView)));
+  $$("[data-open-staffchat]").forEach((button) => button.addEventListener("click", () => { void selectChannel("staffchat"); }));
+  $("[data-toggle-chat-lock]")?.addEventListener("click", () => { void toggleChatLock(); });
   $$("[data-chat-action]").forEach((button) => button.addEventListener("click", async () => {
     if (button.dataset.chatAction === "invite") {
       try {
@@ -1722,6 +1777,18 @@ async function refreshCommunityAndView() {
   renderView();
 }
 
+async function toggleChatLock() {
+  if (!isStaff()) return toast("Only Moderators and above can lock public chat.");
+  if (!chatControlReady) return toast("Run supabase/community-update.sql to enable chat controls.");
+  const { data, error } = await db.rpc("toggle_chat_lock");
+  if (error) return showError(error, "Could not change the chat lock.");
+  chatLocked = data === true;
+  if (activeView === "chat" || activeView === "staff") renderView();
+  toast(chatLocked
+    ? "Public chat is paused. Staff can continue in #staffchat."
+    : "Public chat is open again.");
+}
+
 async function sendMessage(event) {
   event.preventDefault();
   const input = $("#message-input");
@@ -1733,6 +1800,7 @@ async function sendMessage(event) {
     input.value = "";
     return runCommand(content);
   }
+  if (!canSendCurrentChannel()) return toast("Public chat is paused. Staff can continue in #staffchat.");
   const messageList = $("#messages-list");
   const previousScrollTop = messageList?.scrollTop || 0;
   const wasNearBottom = messageList && messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
@@ -1786,9 +1854,13 @@ async function runCommand(raw) {
   const args = raw.trim().split(/\s+/).slice(1);
   if (command === "/help") {
     toast(isStaff()
-      ? "Commands: /me, /hi [preview], /rankapp, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
+      ? "Commands: /me, /hi [preview], /rankapp, /lockchat, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
       : "Commands: /me, /hi [preview], /rankapp.");
     return;
+  }
+  if (command === "/lockchat") {
+    if (args.length) return toast("Use /lockchat to toggle public chat.");
+    return toggleChatLock();
   }
   if (command === "/hi") {
     if (!communityUpdateReady) return toast("Run supabase/community-update.sql to enable /hi.");
@@ -1822,6 +1894,7 @@ async function runCommand(raw) {
   } else {
     return toast("Unknown command. Try /help.");
   }
+  if (!canSendCurrentChannel()) return toast("Messages are paused here. Staff can continue in #staffchat.");
   const { data, error } = await db.from("messages").insert({ channel: currentChannel, author_id: profile.id, content })
     .select("id,channel,author_id,content,created_at").single();
   if (error) return showError(error, "Command could not be posted.");
@@ -2247,6 +2320,7 @@ async function uploadAvatar(event) {
 }
 
 async function selectChannel(channel) {
+  if (channel === "staffchat" && !isStaff()) return toast("The staff channel is only available to staff.");
   currentChannel = channel;
   $("#search-input").value = "";
   renderSidebarChannels();

@@ -168,8 +168,8 @@ begin
   if not public.is_current_user_active() or public.current_rank_level() < public.rank_level('Admin') then
     raise exception 'Only Admins and above can delete channels.' using errcode = '42501';
   end if;
-  if channel_slug = 'general' then
-    raise exception 'The general channel cannot be deleted.';
+  if channel_slug in ('general', 'staffchat') then
+    raise exception 'The general and staffchat channels cannot be deleted.';
   end if;
   delete from public.channels where slug = channel_slug;
   if not found then raise exception 'Channel not found.'; end if;
@@ -177,6 +177,93 @@ end
 $$;
 revoke all on function public.delete_channel(text) from public, anon;
 grant execute on function public.delete_channel(text) to authenticated;
+
+create table if not exists public.chat_control (
+  id boolean primary key default true check (id),
+  is_locked boolean not null default false,
+  updated_by uuid references public.profiles(id),
+  updated_at timestamptz not null default now()
+);
+insert into public.chat_control (id) values (true) on conflict (id) do nothing;
+alter table public.chat_control enable row level security;
+revoke all on public.chat_control from public, anon, authenticated;
+grant select on public.chat_control to authenticated;
+drop policy if exists "Active members read chat control" on public.chat_control;
+create policy "Active members read chat control" on public.chat_control
+  for select to authenticated using (public.is_current_user_active());
+
+insert into public.channels (slug)
+  values ('staffchat')
+  on conflict (slug) do nothing;
+drop policy if exists "Active members read channels" on public.channels;
+create policy "Active members read channels" on public.channels
+  for select to authenticated using (
+    public.is_current_user_active()
+    and (slug <> 'staffchat' or public.current_rank_level() >= 6)
+  );
+drop policy if exists "Active members read messages" on public.messages;
+create policy "Active members read messages" on public.messages
+  for select to authenticated using (
+    public.is_current_user_active()
+    and (channel <> 'staffchat' or public.current_rank_level() >= 6)
+  );
+
+create or replace function public.can_send_channel_message(target_channel text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select public.can_send_message()
+    and exists (
+      select 1 from public.chat_control settings
+      where settings.id = true
+        and (
+          (target_channel = 'staffchat' and public.current_rank_level() >= 6)
+          or (target_channel <> 'staffchat' and not settings.is_locked)
+        )
+    )
+$$;
+revoke all on function public.can_send_channel_message(text) from public, anon;
+grant execute on function public.can_send_channel_message(text) to authenticated;
+
+create or replace function public.toggle_chat_lock()
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_lock boolean;
+begin
+  if not public.is_current_user_active() or public.current_rank_level() < 6 then
+    raise exception 'Only active staff can lock or unlock chat.' using errcode = '42501';
+  end if;
+  select is_locked into current_lock
+    from public.chat_control where id = true for update;
+  if not found then raise exception 'Chat control is not configured.'; end if;
+  current_lock := not current_lock;
+  update public.chat_control
+    set is_locked = current_lock, updated_by = (select auth.uid()), updated_at = now()
+    where id = true;
+  return current_lock;
+end
+$$;
+revoke all on function public.toggle_chat_lock() from public, anon;
+grant execute on function public.toggle_chat_lock() to authenticated;
+
+drop policy if exists "Members send allowed messages" on public.messages;
+create policy "Members send allowed messages" on public.messages
+  for insert to authenticated with check (
+    author_id = (select auth.uid())
+    and public.can_send_channel_message(channel)
+    and (reply_to_id is null or exists (
+      select 1 from public.messages original
+      where original.id = messages.reply_to_id and original.channel = messages.channel
+    ))
+    and (image_url is null or image_url like (select auth.uid())::text || '/%')
+  );
 
 create table if not exists public.fishing_state (
   user_id uuid primary key references public.profiles(id) on delete cascade,
@@ -484,7 +571,10 @@ create policy "Members upload own ChatPlace media" on storage.objects
   for insert to authenticated with check (
     bucket_id = 'chat-media'
     and (storage.foldername(name))[1] = (select auth.uid())::text
-    and public.is_current_user_active()
+    and (
+      public.can_send_channel_message('general')
+      or public.can_send_channel_message('staffchat')
+    )
   );
 drop policy if exists "Members delete own ChatPlace media" on storage.objects;
 create policy "Members delete own ChatPlace media" on storage.objects
@@ -606,8 +696,13 @@ begin
     if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'direct_messages') then
       alter publication supabase_realtime add table public.direct_messages;
     end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'chat_control') then
+      alter publication supabase_realtime add table public.chat_control;
+    end if;
   end if;
 end
 $$;
+
+notify pgrst, 'reload schema';
 
 commit;
