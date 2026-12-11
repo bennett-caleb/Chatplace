@@ -11,7 +11,7 @@ create table if not exists public.profiles (
   ),
   avatar_url text,
   rank text not null default 'Member'
-    check (rank in ('Member', 'VIP', 'Moderator', 'Manager', 'Co-Founder', 'Founder')),
+    check (rank in ('Member', 'Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Manager', 'Co-Founder', 'Founder')),
   status text not null default 'active'
     check (status in ('active', 'banned', 'terminated')),
   coins integer not null default 125 check (coins >= 0),
@@ -41,7 +41,7 @@ create index if not exists messages_channel_created_at_idx
 create table if not exists public.rank_applications (
   id uuid primary key default gen_random_uuid(),
   applicant_id uuid not null references public.profiles(id) on delete cascade,
-  desired_rank text not null check (desired_rank in ('VIP', 'Moderator', 'Manager', 'Co-Founder')),
+  desired_rank text not null check (desired_rank in ('Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Manager', 'Co-Founder')),
   answer text not null check (char_length(answer) between 10 and 600),
   status text not null default 'Pending' check (status in ('Pending', 'Approved', 'Declined')),
   reviewer_id uuid references public.profiles(id),
@@ -49,6 +49,28 @@ create table if not exists public.rank_applications (
 );
 create unique index if not exists one_pending_application_per_user
   on public.rank_applications (applicant_id) where status = 'Pending';
+
+create table if not exists public.suggestions (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.profiles(id),
+  title text not null check (char_length(title) between 3 and 80),
+  body text not null check (char_length(body) between 10 and 1200),
+  status text not null default 'New'
+    check (status in ('New', 'Reviewing', 'Planned', 'Completed', 'Declined')),
+  created_at timestamptz not null default now()
+);
+create index if not exists suggestions_created_at_idx
+  on public.suggestions (created_at desc);
+
+create table if not exists public.site_updates (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid not null references public.profiles(id),
+  title text not null check (char_length(title) between 3 and 100),
+  body text not null check (char_length(body) between 10 and 2000),
+  created_at timestamptz not null default now()
+);
+create index if not exists site_updates_created_at_idx
+  on public.site_updates (created_at desc);
 
 create table if not exists public.moderation_actions (
   id bigint generated always as identity primary key,
@@ -82,6 +104,14 @@ create table if not exists public.inventory (
   primary key (user_id, item_id)
 );
 
+create table if not exists public.tycoon_states (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  upgrade_level integer not null default 0 check (upgrade_level between 0 and 20),
+  boss_wins integer not null default 0 check (boss_wins >= 0),
+  last_claim_at timestamptz not null default now(),
+  last_boss_at timestamptz
+);
+
 create or replace function public.rank_level(value text)
 returns integer
 language sql
@@ -89,8 +119,9 @@ immutable
 set search_path = ''
 as $$
   select case value
-    when 'Member' then 1 when 'VIP' then 2 when 'Moderator' then 3
-    when 'Manager' then 4 when 'Co-Founder' then 5 when 'Founder' then 6
+  when 'Member' then 1 when 'Homie' then 2 when 'Right Hand Man' then 3
+  when 'GF' then 4 when 'VIP' then 5 when 'Moderator' then 6
+  when 'Manager' then 7 when 'Co-Founder' then 8 when 'Founder' then 9
     else 0
   end
 $$;
@@ -126,7 +157,7 @@ stable
 security definer
 set search_path = ''
 as $$
-  select public.is_current_user_active() and public.current_rank_level() >= 4
+  select public.is_current_user_active() and public.current_rank_level() >= 7
 $$;
 
 create or replace function public.change_username(new_username text)
@@ -231,11 +262,11 @@ as $$
 begin
   perform pg_advisory_xact_lock(hashtext(new.author_id::text));
   if left(new.content, char_length('📣 Announcement — ')) = '📣 Announcement — '
-    and public.current_rank_level() < 4 then
+    and public.current_rank_level() < 7 then
     raise exception 'Only Managers and above can post announcements.' using errcode = '42501';
   end if;
   if left(new.content, char_length('🛡 Staff notice — ')) = '🛡 Staff notice — '
-    and public.current_rank_level() < 3 then
+    and public.current_rank_level() < 6 then
     raise exception 'Only Moderators and above can post staff notices.' using errcode = '42501';
   end if;
   if exists (
@@ -328,7 +359,7 @@ declare
   target public.profiles%rowtype;
 begin
   select * into actor from public.profiles where id = (select auth.uid());
-  if not found or actor.status <> 'active' or public.rank_level(actor.rank) < 3 then
+  if not found or actor.status <> 'active' or public.rank_level(actor.rank) < 6 then
     raise exception 'Only active staff can use moderation tools.' using errcode = '42501';
   end if;
   if action_name not in ('warn', 'mute', 'ban', 'terminate') then
@@ -364,7 +395,7 @@ security definer
 set search_path = ''
 as $$
 begin
-  if not public.is_current_user_active() or public.current_rank_level() < 3 then
+  if not public.is_current_user_active() or public.current_rank_level() < 6 then
     raise exception 'Only active staff can create channels.' using errcode = '42501';
   end if;
   if channel_slug !~ '^[a-z0-9][a-z0-9-]{0,23}$' then
@@ -407,6 +438,247 @@ begin
 end
 $$;
 
+create or replace function public.get_tycoon_status()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  state public.tycoon_states%rowtype;
+  tick_count integer;
+  boss_level integer;
+  boss_title text;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  insert into public.tycoon_states (user_id)
+    values ((select auth.uid())) on conflict (user_id) do nothing;
+  select * into state from public.tycoon_states
+    where user_id = (select auth.uid());
+  tick_count := least(60, greatest(0, floor(extract(epoch from (now() - state.last_claim_at)) / 300)::integer));
+  boss_level := least(25, state.boss_wins / 3 + 1);
+  boss_title := case boss_level
+    when 1 then 'Slime King'
+    when 2 then 'Clockwork Ogre'
+    when 3 then 'Tax Dragon'
+    when 4 then 'Void Titan'
+    when 5 then 'Crystal Hydra'
+    else 'Boss ' || boss_level::text
+  end;
+  return jsonb_build_object(
+    'upgrade_level', state.upgrade_level,
+    'boss_wins', state.boss_wins,
+    'last_claim_at', state.last_claim_at,
+    'claim_amount', tick_count * (2 + state.upgrade_level * 2),
+    'income_per_tick', 2 + state.upgrade_level * 2,
+    'upgrade_cost', 50 * (state.upgrade_level + 1) * (state.upgrade_level + 1),
+    'boss_level', boss_level,
+    'boss_name', boss_title,
+    'boss_reward', least(500, 40 + boss_level * 20),
+    'boss_ready_at', state.last_boss_at + interval '30 minutes'
+  );
+end
+$$;
+
+create or replace function public.collect_tycoon_income()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  state public.tycoon_states%rowtype;
+  tick_count integer;
+  reward integer;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  insert into public.tycoon_states (user_id)
+    values ((select auth.uid())) on conflict (user_id) do nothing;
+  select * into state from public.tycoon_states
+    where user_id = (select auth.uid()) for update;
+  tick_count := least(60, greatest(0, floor(extract(epoch from (now() - state.last_claim_at)) / 300)::integer));
+  if tick_count < 1 then raise exception 'No income is ready to collect yet.'; end if;
+  reward := tick_count * (2 + state.upgrade_level * 2);
+  update public.tycoon_states set last_claim_at = now()
+    where user_id = (select auth.uid());
+  update public.profiles set coins = coins + reward
+    where id = (select auth.uid()) and status = 'active';
+  if not found then raise exception 'An active account is required.' using errcode = '42501'; end if;
+  return reward;
+end
+$$;
+
+create or replace function public.buy_tycoon_upgrade()
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  state public.tycoon_states%rowtype;
+  player public.profiles%rowtype;
+  price integer;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  insert into public.tycoon_states (user_id)
+    values ((select auth.uid())) on conflict (user_id) do nothing;
+  select * into state from public.tycoon_states
+    where user_id = (select auth.uid()) for update;
+  if state.upgrade_level >= 20 then raise exception 'Your shop is fully upgraded.'; end if;
+  price := 50 * (state.upgrade_level + 1) * (state.upgrade_level + 1);
+  select * into player from public.profiles
+    where id = (select auth.uid()) and status = 'active' for update;
+  if not found then raise exception 'An active account is required.' using errcode = '42501'; end if;
+  if player.coins < price then raise exception 'You do not have enough coins.'; end if;
+  update public.profiles set coins = coins - price where id = player.id;
+  update public.tycoon_states set upgrade_level = upgrade_level + 1
+    where user_id = player.id;
+  return state.upgrade_level + 1;
+end
+$$;
+
+create or replace function public.fight_tycoon_boss()
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  state public.tycoon_states%rowtype;
+  boss_level integer;
+  boss_title text;
+  win_chance numeric;
+  reward integer;
+  defeated boolean;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  insert into public.tycoon_states (user_id)
+    values ((select auth.uid())) on conflict (user_id) do nothing;
+  select * into state from public.tycoon_states
+    where user_id = (select auth.uid()) for update;
+  if state.last_boss_at is not null and state.last_boss_at > now() - interval '30 minutes' then
+    raise exception 'Your next boss fight is not ready yet.';
+  end if;
+  boss_level := least(25, state.boss_wins / 3 + 1);
+  boss_title := case boss_level
+    when 1 then 'Slime King'
+    when 2 then 'Clockwork Ogre'
+    when 3 then 'Tax Dragon'
+    when 4 then 'Void Titan'
+    when 5 then 'Crystal Hydra'
+    else 'Boss ' || boss_level::text
+  end;
+  win_chance := greatest(0.20, least(0.85, 0.65 + state.upgrade_level * 0.02 - (boss_level - 1) * 0.03));
+  reward := least(500, 40 + boss_level * 20);
+  defeated := random() < win_chance;
+  update public.tycoon_states set
+    boss_wins = boss_wins + case when defeated then 1 else 0 end,
+    last_boss_at = now()
+    where user_id = (select auth.uid());
+  if defeated then
+    update public.profiles set coins = coins + reward
+      where id = (select auth.uid()) and status = 'active';
+    if not found then raise exception 'An active account is required.' using errcode = '42501'; end if;
+  end if;
+  return jsonb_build_object(
+    'won', defeated,
+    'reward', case when defeated then reward else 0 end,
+    'boss_name', boss_title,
+    'boss_level', boss_level,
+    'next_boss_at', now() + interval '30 minutes'
+  );
+end
+$$;
+
+create or replace function public.submit_suggestion(suggestion_title text, suggestion_body text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  created_id uuid;
+  clean_title text := btrim(suggestion_title);
+  clean_body text := btrim(suggestion_body);
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  if char_length(clean_title) not between 3 and 80
+    or char_length(clean_body) not between 10 and 1200 then
+    raise exception 'Use a 3-80 character title and 10-1200 characters of detail.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext((select auth.uid())::text), hashtext('suggestions'));
+  if exists (
+    select 1 from public.suggestions
+    where author_id = (select auth.uid()) and created_at > now() - interval '5 minutes'
+  ) then
+    raise exception 'Please wait 5 minutes before sending another suggestion.';
+  end if;
+  insert into public.suggestions (author_id, title, body)
+    values ((select auth.uid()), clean_title, clean_body)
+    returning id into created_id;
+  return created_id;
+end
+$$;
+
+create or replace function public.review_suggestion(suggestion_id uuid, next_status text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  suggestion public.suggestions%rowtype;
+begin
+  if not public.can_review_applications() then
+    raise exception 'Only Managers and above can review suggestions.' using errcode = '42501';
+  end if;
+  if next_status not in ('Reviewing', 'Planned', 'Completed', 'Declined') then
+    raise exception 'Choose a valid suggestion status.';
+  end if;
+  select * into suggestion from public.suggestions where id = suggestion_id for update;
+  if not found then raise exception 'This suggestion no longer exists.'; end if;
+  if suggestion.author_id = (select auth.uid()) then
+    raise exception 'You cannot review your own suggestion.' using errcode = '42501';
+  end if;
+  update public.suggestions set status = next_status where id = suggestion.id;
+end
+$$;
+
+create or replace function public.publish_site_update(update_title text, update_body text)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  created_id uuid;
+  clean_title text := btrim(update_title);
+  clean_body text := btrim(update_body);
+begin
+  if not public.can_review_applications() then
+    raise exception 'Only Managers and above can publish updates.' using errcode = '42501';
+  end if;
+  if char_length(clean_title) not between 3 and 100
+    or char_length(clean_body) not between 10 and 2000 then
+    raise exception 'Use a 3-100 character title and 10-2000 characters of detail.';
+  end if;
+  insert into public.site_updates (author_id, title, body)
+    values ((select auth.uid()), clean_title, clean_body)
+    returning id into created_id;
+  return created_id;
+end
+$$;
+
 alter table public.profiles enable row level security;
 alter table public.channels enable row level security;
 alter table public.messages enable row level security;
@@ -414,11 +686,14 @@ alter table public.rank_applications enable row level security;
 alter table public.moderation_actions enable row level security;
 alter table public.shop_items enable row level security;
 alter table public.inventory enable row level security;
+alter table public.tycoon_states enable row level security;
+alter table public.suggestions enable row level security;
+alter table public.site_updates enable row level security;
 
 drop policy if exists "Profiles visible to community" on public.profiles;
 create policy "Profiles visible to community" on public.profiles
   for select to authenticated
-  using (id = (select auth.uid()) or status = 'active' or public.current_rank_level() >= 3);
+  using (id = (select auth.uid()) or status = 'active' or public.current_rank_level() >= 6);
 drop policy if exists "Members update own public profile" on public.profiles;
 create policy "Members update own public profile" on public.profiles
   for update to authenticated
@@ -453,7 +728,14 @@ create policy "Members apply for a higher rank" on public.rank_applications
 
 drop policy if exists "Staff read moderation records" on public.moderation_actions;
 create policy "Staff read moderation records" on public.moderation_actions
-  for select to authenticated using (public.is_current_user_active() and public.current_rank_level() >= 3);
+  for select to authenticated using (public.is_current_user_active() and public.current_rank_level() >= 6);
+
+drop policy if exists "Active members read suggestions" on public.suggestions;
+create policy "Active members read suggestions" on public.suggestions
+  for select to authenticated using (public.is_current_user_active());
+drop policy if exists "Active members read site updates" on public.site_updates;
+create policy "Active members read site updates" on public.site_updates
+  for select to authenticated using (public.is_current_user_active());
 
 drop policy if exists "Members read shop catalog" on public.shop_items;
 create policy "Members read shop catalog" on public.shop_items
@@ -471,9 +753,10 @@ create policy "Members read visible inventory" on public.inventory
   );
 
 revoke all on public.profiles, public.channels, public.messages, public.rank_applications,
-  public.moderation_actions, public.shop_items, public.inventory from anon, authenticated;
+  public.moderation_actions, public.shop_items, public.inventory, public.suggestions, public.site_updates from anon, authenticated;
+revoke all on public.tycoon_states from public, anon, authenticated;
 grant select on public.profiles, public.channels, public.messages, public.rank_applications,
-  public.moderation_actions, public.shop_items, public.inventory to authenticated;
+  public.moderation_actions, public.shop_items, public.inventory, public.suggestions, public.site_updates to authenticated;
 revoke update (username, avatar_url) on public.profiles from authenticated;
 grant update (avatar_url) on public.profiles to authenticated;
 grant insert (channel, author_id, content) on public.messages to authenticated;
@@ -489,6 +772,13 @@ revoke all on function public.review_rank_application(uuid, text) from public, a
 revoke all on function public.moderate_member(uuid, text, text) from public, anon;
 revoke all on function public.create_channel(text) from public, anon;
 revoke all on function public.purchase_shop_item(text) from public, anon;
+revoke all on function public.get_tycoon_status() from public, anon;
+revoke all on function public.collect_tycoon_income() from public, anon;
+revoke all on function public.buy_tycoon_upgrade() from public, anon;
+revoke all on function public.fight_tycoon_boss() from public, anon;
+revoke all on function public.submit_suggestion(text, text) from public, anon;
+revoke all on function public.review_suggestion(uuid, text) from public, anon;
+revoke all on function public.publish_site_update(text, text) from public, anon;
 grant execute on function public.current_rank_level() to authenticated;
 grant execute on function public.is_current_user_active() to authenticated;
 grant execute on function public.can_review_applications() to authenticated;
@@ -499,6 +789,13 @@ grant execute on function public.review_rank_application(uuid, text) to authenti
 grant execute on function public.moderate_member(uuid, text, text) to authenticated;
 grant execute on function public.create_channel(text) to authenticated;
 grant execute on function public.purchase_shop_item(text) to authenticated;
+grant execute on function public.get_tycoon_status() to authenticated;
+grant execute on function public.collect_tycoon_income() to authenticated;
+grant execute on function public.buy_tycoon_upgrade() to authenticated;
+grant execute on function public.fight_tycoon_boss() to authenticated;
+grant execute on function public.submit_suggestion(text, text) to authenticated;
+grant execute on function public.review_suggestion(uuid, text) to authenticated;
+grant execute on function public.publish_site_update(text, text) to authenticated;
 
 insert into public.channels (slug) values
   ('general'), ('introductions'), ('gaming'), ('creative')
@@ -510,6 +807,12 @@ values
   ('sunshine-tag', 'Sunshine soul', 'A little ray of sunshine beside your name.', 'Tags', 85, 'coins', '☼', 'tag', 'Sunshine soul'),
   ('night-owl-tag', 'Night owl', 'For those late-night conversations.', 'Tags', 70, 'coins', '☾', 'tag', 'Night owl'),
   ('good-vibes-tag', 'Good vibes', 'Here to make every day a little brighter.', 'Tags', 120, 'chatpoints', '✿', 'tag', 'Good vibes'),
+  ('tycoon-tag', 'Tycoon', 'A badge for your growing ChatPlace business.', 'Tags', 180, 'coins', '🏪', 'tag', 'Tycoon'),
+  ('boss-slayer-tag', 'Boss Slayer', 'Show off your victories in the Tycoon boss fights.', 'Tags', 250, 'coins', '🐉', 'tag', 'Boss Slayer'),
+  ('upgrade-pro-tag', 'Upgrade Pro', 'For members who keep investing in their shop.', 'Tags', 160, 'chatpoints', '⚙', 'tag', 'Upgrade Pro'),
+  ('coin-collector-tag', 'Coin Collector', 'A little shine for your hard-earned coins.', 'Tags', 140, 'coins', '●', 'tag', 'Coin Collector'),
+  ('mini-mogul-tag', 'Mini Mogul', 'Small business, big plans.', 'Tags', 300, 'coins', '✦', 'tag', 'Mini Mogul'),
+  ('boss-hunter-tag', 'Boss Hunter', 'A fearless challenger of the Tycoon bosses.', 'Tags', 200, 'chatpoints', '⚔', 'tag', 'Boss Hunter'),
   ('violet-name', 'Violet glow', 'Give your name a soft purple shine.', 'Name colors', 8, 'gems', 'Aa', 'color', '#b99aff'),
   ('mint-name', 'Fresh mint', 'A fresh mint-green name color.', 'Name colors', 100, 'coins', 'Aa', 'color', '#7ce2bb'),
   ('rose-name', 'Rose petal', 'A warm rose tint for your name.', 'Name colors', 8, 'gems', 'Aa', 'color', '#f29bb2'),

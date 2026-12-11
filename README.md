@@ -1,6 +1,6 @@
 # ChatPlace
 
-ChatPlace is a browser-based community chat with username-and-password sign-in, shared live messages, online presence, rank applications, a shop, and staff tools. New accounts can register from the public link and start as Members.
+ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, rank applications, a shop, a server-backed Tycoon game, suggestion board, update board, and staff tools. New accounts can register from the public link and start as Members.
 
 ## Set up the backend
 
@@ -9,8 +9,9 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 3. In Supabase **Project Settings → API**, copy the Project URL and the **publishable** key (the legacy anon key is also supported) into [`config.js`](./config.js). Both values are intentionally public browser configuration. **Never** put a service-role key in the site or repository.
 4. In **Authentication → Sign In / Providers → Email**, keep the Email provider and sign-ups enabled, but turn **Confirm email** off. Supabase Auth still requires an internal email-shaped login identifier; ChatPlace generates a non-deliverable alias from each username. The site does not ask for a real email or send email.
 5. Before switching the live site to username sign-in, run [`supabase/username-password-migration.sql`](./supabase/username-password-migration.sql) in the SQL Editor. It deletes every existing account and its related messages, applications, inventory, and moderation records. Everyone will need to register again. Do not run this if you need to keep existing account data. To clear old avatar images, use **Storage → avatars** in the dashboard; Supabase blocks deleting storage files through SQL.
-6. To enable the **Change username** profile option, run [`supabase/change-username.sql`](./supabase/change-username.sql) once in the SQL Editor.
-7. Caleb should create a new account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+6. For an existing ChatPlace database, run [`supabase/community-expansion.sql`](./supabase/community-expansion.sql) in the SQL Editor. It adds the new rank ladder, Tycoon game, shop tags, and username-change function without deleting accounts or chat data. Do not rerun the destructive username/password migration.
+7. For an existing database, also run [`supabase/suggestion-update-boards.sql`](./supabase/suggestion-update-boards.sql). It adds the public suggestion and update boards without deleting data. Members can submit one suggestion every five minutes; Managers and higher can review suggestions and publish updates.
+8. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -47,11 +48,13 @@ Open `http://localhost:8000`.
 ## Server-enforced rules
 
 - Every new account receives Member rank; the browser cannot update rank, status, currencies, or chatpoints directly.
-- Only Managers and above can approve or decline rank applications. An applicant cannot approve their own application, and approvals must raise the applicant's rank.
+- Rank ladder: Member → Homie → Right Hand Man → GF → VIP → Moderator → Manager → Co-Founder → Founder. Members apply for higher ranks; only Managers and above can approve or decline, and applicants cannot approve their own applications.
 - Active Moderators and higher can warn, mute, ban, or terminate lower-ranked members. Mutes last 24 hours; bans and terminations block chat access.
 - Chat writes require an active, unmuted account, are limited to 1 message per second, and award chatpoints in a database trigger.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
+- Tycoon income accrues every 5 minutes (capped at 5 hours); upgrade purchases and cooldown-limited boss rewards are validated and credited by Supabase, not the browser.
+- Members can submit suggestions; Managers and above review them and publish updates visible to the community.
 - Profile photos are limited to 2 MB and stored in each member's own avatar folder.
 - Login uses a generated, non-deliverable Supabase email alias; real email addresses are not collected. Forgotten passwords cannot be recovered by users.
 

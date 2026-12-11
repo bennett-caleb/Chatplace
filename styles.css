@@ -64,6 +64,10 @@ button { color: inherit; }
 .rank-tag.moderator { color: #9dc0ff; background: #24334d; }
 .rank-tag.vip { color: #d5abff; background: #3a2a4c; }
 .rank-tag.member { color: #b7b7c1; background: #30313b; }
+.rank-tag.homie { color: #f0cf93; background: #403522; }
+.rank-tag.right-hand-man { color: #f0ae8c; background: #432d27; }
+.rank-tag.gf { color: #f2a9c5; background: #442b3b; }
+.rank-tag.co-founder { color: #b6a4ff; background: #302a48; }
 .user-menu { color: #7d7e8a; letter-spacing: 1px; }
 .sidebar-credit { text-align: center; color: #737480; font-size: 9px; padding: 1px 0 2px; }
 .sidebar-credit strong { color: #a4a4b0; font-weight: 600; }
@@ -181,6 +185,23 @@ button { color: inherit; }
 .application-actions { display: flex; gap: 7px; align-items: center; }
 .application-actions select, .form-field select { background: #22232c; border: 1px solid #363741; border-radius: 6px; color: #dedee6; padding: 7px; font-size: 9px; }
 .application-actions .reject-button { border: 0; background: transparent; color: #a4a4af; font-size: 9px; cursor: pointer; }
+.board-list { display: grid; gap: 11px; }
+.board-card { padding: 16px; border: 1px solid #2b2c35; border-radius: 10px; background: #191a21; }
+.board-card-head { display: flex; align-items: center; gap: 9px; }
+.board-card-head .avatar { width: 31px; height: 31px; }
+.board-author { display: grid; gap: 4px; flex: 1; }
+.board-author strong { font-size: 10px; }
+.board-author small { color: var(--muted); font-size: 8px; }
+.board-card h2 { margin: 14px 0 7px; font: 600 14px "Space Grotesk"; }
+.board-body { margin: 0; color: #b9b9c5; font-size: 10px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.board-status, .update-badge { border-radius: 5px; padding: 4px 7px; background: #292a33; color: #b6b6c0; font-size: 8px; text-transform: uppercase; }
+.board-status.planned { color: #d3b678; background: #3d3425; }
+.board-status.reviewing { color: #bda6ff; background: #302a48; }
+.board-status.completed { color: #81d5b3; background: #203d35; }
+.board-status.declined { color: #f0a3ab; background: #432d32; }
+.board-review { display: flex; justify-content: end; gap: 7px; margin-top: 12px; }
+.board-review select { background: #22232c; border: 1px solid #363741; border-radius: 6px; color: #dedee6; padding: 7px; font-size: 9px; }
+.update-badge { color: #d5c9ff; background: #2a2637; }
 .shop-balances { display: flex; gap: 8px; }
 .balance-chip { background: #20212a; border: 1px solid #32333d; border-radius: 7px; padding: 7px 9px; color: #d4d3dd; font-size: 9px; }
 .shop-tabs { display: flex; gap: 7px; border-bottom: 1px solid #2b2c35; padding-bottom: 11px; margin-bottom: 16px; }
@@ -239,7 +260,12 @@ button { color: inherit; }
   .sidebar { min-height: 0; height: 56px; padding: 0 14px; flex-direction: row; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand { margin: 0; }
   .brand-mark { width: 29px; height: 29px; }
-  .server-card, .side-label, .main-nav, .channel-list, .sidebar-spacer, .sidebar-note, .sidebar-credit { display: none; }
+  .server-card, .side-label, .channel-list, .sidebar-spacer, .sidebar-note, .sidebar-credit { display: none; }
+  .main-nav { position: fixed; z-index: 15; right: 0; bottom: 0; left: 0; display: flex; gap: 4px; overflow-x: auto; padding: 6px 8px; border-top: 1px solid var(--line); background: #14151b; scrollbar-width: none; }
+  .main-nav::-webkit-scrollbar { display: none; }
+  .nav-item { flex: 0 0 auto; gap: 6px; padding: 8px; font-size: 10px; white-space: nowrap; }
+  .nav-count { margin-left: 1px; min-width: 15px; }
+  .main-area { min-height: calc(100vh - 56px); padding-bottom: 56px; }
   .user-card { margin-left: auto; padding: 3px; border: 0; }
   .user-card .user-copy, .user-menu { display: none; }
   .user-card .avatar { width: 30px; height: 30px; }
@@ -248,7 +274,7 @@ button { color: inherit; }
   .search-box { width: 34px; border: 0; background: transparent; }
   .search-box input, .search-box kbd { display: none; }
   .top-actions { gap: 8px; }
-  .chat-layout { height: calc(100dvh - 109px); min-height: 420px; }
+  .chat-layout { height: calc(100dvh - 165px); min-height: 360px; }
   .chat-head { padding: 10px 14px; }
   .messages { padding: 16px 14px; }
   .composer-wrap { padding: 8px 12px 12px; }
@@ -294,3 +320,13 @@ button { color: inherit; }
 .shop-tag { color: #92dec0; background: #233a32; border-radius: 4px; padding: 2px 5px; font-size: 8px; line-height: 1.2; }
 .name-effect.stardust { text-shadow: 0 0 9px #bda2ff99; }
 .name-effect.golden-hour { text-shadow: 0 0 8px #f4c77888; }
+.tycoon-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 24px; }
+.tycoon-card { display: flex; flex-direction: column; min-height: 250px; padding: 16px; border: 1px solid #2f303a; border-radius: 11px; background: linear-gradient(155deg, #1d1e27, #181920); }
+.tycoon-art { display: grid; place-items: center; height: 83px; margin-bottom: 15px; border: 1px solid #34313f; border-radius: 8px; background: radial-gradient(circle at 50% 80%, #353044, #24232d 70%); font-size: 34px; }
+.tycoon-card h2 { margin: 7px 0; font: 600 15px "Space Grotesk"; }
+.tycoon-card p { flex: 1; color: #a4a4b0; font-size: 10px; line-height: 1.7; margin: 0 0 15px; }
+.tycoon-card .primary-button, .tycoon-card .secondary-button, .tycoon-card .danger-button { width: 100%; }
+.tycoon-card button:disabled { opacity: .48; cursor: not-allowed; }
+.boss-wins { color: var(--muted); font-size: 9px; text-align: center; margin-top: 9px; }
+.tycoon-tip { margin-top: 15px; }
+@media (max-width: 900px) { .tycoon-grid { grid-template-columns: 1fr; } .tycoon-card { min-height: 220px; } }

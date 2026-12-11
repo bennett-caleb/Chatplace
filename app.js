@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 
-const RANKS = ["Member", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
+const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
 const SHOP_CATEGORIES = ["All", "Tags", "Name colors", "Name effects", "Extras"];
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -18,12 +18,21 @@ let profile;
 let profiles = [];
 let channels = [];
 let applications = [];
+let suggestions = [];
+let siteUpdates = [];
 let messages = [];
 let shopItems = [];
 let inventory = [];
 let memberInventories = [];
 let moderationActions = [];
 let presenceUsers = [];
+let tycoonStatus;
+let tycoonLoading = false;
+let tycoonRefreshTimer;
+let suggestionsLoaded = false;
+let suggestionsLoading = false;
+let updatesLoaded = false;
+let updatesLoading = false;
 let currentChannel = "general";
 let activeView = "chat";
 let selectedShopCategory = "All";
@@ -259,16 +268,28 @@ function showView(view) {
     return;
   }
   activeView = view;
+  clearInterval(tycoonRefreshTimer);
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
   $("#top-context").textContent = ({
     chat: `# ${currentChannel}`,
+    tycoon: "Tycoon",
+    suggestions: "Suggestions",
+    updates: "Update board",
     leaderboard: "Leaderboard",
     applications: "Rank applications",
     shop: "The shop",
     staff: "Staff room",
   })[view] || "ChatPlace";
   $("#rightbar").classList.toggle("hidden", view !== "chat");
+  if (view === "suggestions") void loadSuggestions();
+  else if (view === "updates") void loadSiteUpdates();
   renderView();
+  if (view === "tycoon") {
+    void loadTycoonStatus();
+    tycoonRefreshTimer = setInterval(() => {
+      if (tycoonStatus) renderView();
+    }, 30000);
+  }
 }
 
 function renderView() {
@@ -278,6 +299,9 @@ function renderView() {
   $(".staff-nav").classList.toggle("hidden", !isStaff());
   const root = $("#view-root");
   if (activeView === "chat") root.innerHTML = renderChat();
+  else if (activeView === "tycoon") root.innerHTML = renderTycoon();
+  else if (activeView === "suggestions") root.innerHTML = renderSuggestions();
+  else if (activeView === "updates") root.innerHTML = renderUpdates();
   else if (activeView === "leaderboard") root.innerHTML = renderLeaderboard();
   else if (activeView === "applications") root.innerHTML = renderApplications();
   else if (activeView === "shop") root.innerHTML = renderShop();
@@ -426,7 +450,7 @@ function renderRightbar() {
 
 function renderLeaderboard() {
   const people = profiles.filter((person) => person.status === "active")
-    .filter((person) => leaderboardFilter === "All members" || (leaderboardFilter === "Staff" ? rankLevel(person.rank) >= 3 : person.rank === "VIP"))
+    .filter((person) => leaderboardFilter === "All members" || (leaderboardFilter === "Staff" ? rankLevel(person.rank) >= rankLevel("Moderator") : person.rank === "VIP"))
     .sort((a, b) => b.chatpoints - a.chatpoints);
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">Community leaderboard</h1><p class="page-description">The people making ChatPlace feel like home. Earn chatpoints by joining the conversation.</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
     <div class="filter-row">${["All members", "Staff", "VIP"].map((filter) => `<button class="filter-chip ${leaderboardFilter === filter ? "active" : ""}" data-leader-filter="${filter}">${filter}</button>`).join("")}</div>
@@ -438,8 +462,107 @@ function renderLeaderboard() {
 function renderApplications() {
   const ownApplication = applications.some((application) => application.applicant_id === profile.id && application.status === "Pending");
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Grow with us</div><h1 class="page-title">Rank applications</h1><p class="page-description">Want to help make this community even better? Tell us what you'd bring to the team.</p></div><button class="primary-button" data-action="apply" ${ownApplication ? "disabled" : ""}>${ownApplication ? "Application pending" : "＋ Apply for a rank"}</button></div>
-    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>VIP · Moderator · Manager · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
+    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>Homie · Right Hand Man · GF · VIP · Moderator · Manager · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
     <div class="application-list">${applications.length ? applications.map(renderApplication).join("") : '<div class="empty-state">No applications yet. Ready to take the first step?</div>'}</div></section>`;
+}
+
+function renderSuggestions() {
+  if (!suggestionsLoaded) {
+    return `<section class="page-wrap"><div class="page-eyebrow">Help shape ChatPlace</div><h1 class="page-title">Suggestion board</h1><p class="page-description">Share ideas for making the community better. Managers can review suggestions and update their status.</p><div class="empty-state">${suggestionsLoading ? "Loading suggestions…" : "Suggestions couldn't load. Try opening this page again."}</div></section>`;
+  }
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Help shape ChatPlace</div><h1 class="page-title">Suggestion board</h1><p class="page-description">Share ideas for making the community better. Managers can review suggestions and update their status.</p></div><button class="primary-button" data-open-suggestion>＋ Suggest an idea</button></div>
+    <div class="board-list">${suggestions.length ? suggestions.map((suggestion) => {
+      const author = profiles.find((person) => person.id === suggestion.author_id) || { username: "Member", rank: "Member" };
+      const canReview = canApprove() && suggestion.author_id !== profile.id && !["Completed", "Declined"].includes(suggestion.status);
+      const options = ["Reviewing", "Planned", "Completed", "Declined"].map((status) => `<option value="${status}" ${status === suggestion.status ? "selected" : ""}>${status}</option>`).join("");
+      return `<article class="board-card"><div class="board-card-head">${avatar(author)}<div class="board-author"><strong>${escapeHTML(author.username)}</strong><small>${escapeHTML(new Date(suggestion.created_at).toLocaleString())}</small></div><span class="board-status ${rankClass(suggestion.status)}">${escapeHTML(suggestion.status)}</span></div><h2>${escapeHTML(suggestion.title)}</h2><p class="board-body">${escapeHTML(suggestion.body)}</p>${canReview ? `<div class="board-review"><select id="suggestion-status-${suggestion.id}" aria-label="Suggestion status">${options}</select><button class="secondary-button" data-review-suggestion="${suggestion.id}">Save status</button></div>` : ""}</article>`;
+    }).join("") : '<div class="empty-state">No suggestions yet. Add the first idea!</div>'}</div></section>`;
+}
+
+function renderUpdates() {
+  if (!updatesLoaded) {
+    return `<section class="page-wrap"><div class="page-eyebrow">What’s new</div><h1 class="page-title">ChatPlace updates</h1><p class="page-description">News about changes and new features.</p><div class="empty-state">${updatesLoading ? "Loading updates…" : "Updates couldn't load. Try opening this page again."}</div></section>`;
+  }
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">What’s new</div><h1 class="page-title">ChatPlace updates</h1><p class="page-description">News about changes and new features.</p></div>${canApprove() ? '<button class="primary-button" data-publish-update>＋ Post an update</button>' : ""}</div>
+    <div class="board-list">${siteUpdates.length ? siteUpdates.map((update) => {
+      const author = profiles.find((person) => person.id === update.author_id) || { username: "ChatPlace Staff", rank: "Manager" };
+      return `<article class="board-card update-card"><div class="board-card-head">${avatar(author)}<div class="board-author"><strong>${escapeHTML(author.username)}</strong><small>${escapeHTML(new Date(update.created_at).toLocaleString())}</small></div><span class="update-badge">UPDATE</span></div><h2>${escapeHTML(update.title)}</h2><p class="board-body">${escapeHTML(update.body)}</p></article>`;
+    }).join("") : '<div class="empty-state">No updates have been posted yet.</div>'}</div></section>`;
+}
+
+async function loadSuggestions() {
+  suggestionsLoading = true;
+  const { data, error } = await db.from("suggestions")
+    .select("id,author_id,title,body,status,created_at")
+    .order("created_at", { ascending: false }).limit(100);
+  suggestionsLoading = false;
+  if (error) {
+    showError(error, "Could not load suggestions. The suggestions database setup may not be installed yet.");
+    if (activeView === "suggestions") renderView();
+    return;
+  }
+  suggestions = data;
+  suggestionsLoaded = true;
+  if (activeView === "suggestions") renderView();
+}
+
+async function loadSiteUpdates() {
+  updatesLoading = true;
+  const { data, error } = await db.from("site_updates")
+    .select("id,author_id,title,body,created_at")
+    .order("created_at", { ascending: false }).limit(100);
+  updatesLoading = false;
+  if (error) {
+    showError(error, "Could not load updates. The updates database setup may not be installed yet.");
+    if (activeView === "updates") renderView();
+    return;
+  }
+  siteUpdates = data;
+  updatesLoaded = true;
+  if (activeView === "updates") renderView();
+}
+
+function openSuggestionForm() {
+  const modal = showModal("Suggest an idea", `<form id="suggestion-form"><div class="form-field"><label for="suggestion-title">Idea title</label><input id="suggestion-title" maxlength="80" minlength="3" required placeholder="A short name for your idea" /></div><div class="form-field"><label for="suggestion-body">What should we add or change?</label><textarea id="suggestion-body" maxlength="1200" minlength="10" required placeholder="Explain your suggestion..."></textarea></div><div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button type="submit" class="primary-button">Send suggestion</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#suggestion-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const title = $("#suggestion-title", modal).value.trim();
+    const body = $("#suggestion-body", modal).value.trim();
+    if (title.length < 3 || body.length < 10) return toast("Add a short title and at least 10 characters of detail.");
+    const { error } = await db.rpc("submit_suggestion", { suggestion_title: title, suggestion_body: body });
+    if (error) return showError(error, "Could not send your suggestion.");
+    modal.close();
+    try { await loadSuggestions(); toast("Your suggestion was sent."); }
+    catch (refreshError) { showError(refreshError, "Suggestion sent, but the board could not refresh."); }
+  });
+}
+
+async function reviewSuggestion(id) {
+  if (!canApprove()) return toast("Only Managers and above can review suggestions.");
+  const nextStatus = $(`#suggestion-status-${id}`)?.value;
+  if (!nextStatus) return toast("Choose a status first.");
+  const { error } = await db.rpc("review_suggestion", { suggestion_id: id, next_status: nextStatus });
+  if (error) return showError(error, "Could not update this suggestion.");
+  try { await loadSuggestions(); toast("Suggestion status updated."); }
+  catch (refreshError) { showError(refreshError, "Status updated, but the board could not refresh."); }
+}
+
+function openUpdateForm() {
+  if (!canApprove()) return toast("Only Managers and above can post updates.");
+  const modal = showModal("Post a ChatPlace update", `<form id="site-update-form"><div class="form-field"><label for="site-update-title">Update title</label><input id="site-update-title" maxlength="100" minlength="3" required placeholder="What changed?" /></div><div class="form-field"><label for="site-update-body">Update details</label><textarea id="site-update-body" maxlength="2000" minlength="10" required placeholder="Tell everyone about the change..."></textarea></div><div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button type="submit" class="primary-button">Publish update</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#site-update-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const title = $("#site-update-title", modal).value.trim();
+    const body = $("#site-update-body", modal).value.trim();
+    if (title.length < 3 || body.length < 10) return toast("Add a short title and at least 10 characters of detail.");
+    const { error } = await db.rpc("publish_site_update", { update_title: title, update_body: body });
+    if (error) return showError(error, "Could not publish the update.");
+    modal.close();
+    try { await loadSiteUpdates(); toast("Update published."); }
+    catch (refreshError) { showError(refreshError, "Update published, but the board could not refresh."); }
+  });
 }
 
 function renderApplication(application) {
@@ -459,6 +582,60 @@ function renderShop() {
       const currency = item.currency === "gems" ? "◆" : item.currency === "chatpoints" ? "✦" : "●";
       return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span><button class="buy-button ${owned ? "owned" : ""}" data-buy="${escapeHTML(item.id)}" ${owned ? "disabled" : ""}>${owned ? "Owned" : "Get item"}</button></div></article>`;
     }).join("")}</div></section>`;
+}
+
+function renderTycoon() {
+    if (!tycoonStatus) {
+      return `<section class="page-wrap"><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Collect income, upgrade your business, and take on a boss.</p><div class="empty-state">${tycoonLoading ? "Loading your tycoon…" : "Tycoon data is not available yet. Ask an administrator to finish the game setup."}</div></section>`;
+    }
+    const tickCount = Math.min(60, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 300000)));
+    const claimAmount = tickCount * tycoonStatus.income_per_tick;
+    const bossReadyAt = tycoonStatus.boss_ready_at ? new Date(tycoonStatus.boss_ready_at) : null;
+    const bossCooldown = bossReadyAt && bossReadyAt > new Date()
+      ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
+      : "Ready to fight";
+    return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Collect timed income, invest in upgrades, and challenge bosses for coin rewards.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
+      <div class="tycoon-grid">
+        <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">YOUR BUSINESS</div><h2>Corner Shop</h2><p>Level ${tycoonStatus.upgrade_level} · Earn ${tycoonStatus.income_per_tick} coins every 5 minutes, up to 5 hours of stored income.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 1 ? "disabled" : ""}>Collect ${claimAmount} coins</button></article>
+        <article class="tycoon-card"><div class="tycoon-art">⚙️</div><div class="page-eyebrow">NEXT UPGRADE</div><h2>Improve your shop</h2><p>Upgrade to level ${tycoonStatus.upgrade_level + 1} and increase your income per collection.</p><button class="secondary-button" data-tycoon-action="upgrade" ${tycoonStatus.upgrade_level >= 20 || profile.coins < tycoonStatus.upgrade_cost ? "disabled" : ""}>Upgrade · ● ${tycoonStatus.upgrade_cost}</button></article>
+        <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS CHALLENGE · LEVEL ${tycoonStatus.boss_level}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Win up to ● ${tycoonStatus.boss_reward}. Upgrades improve your odds. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins</small></article>
+      </div>
+      <div class="application-tip tycoon-tip"><strong>More to collect</strong>Earn Tycoon, Boss Slayer, and Upgrade Pro tags in the shop. Game coins and rewards are checked by the server.</div>
+      </section>`;
+}
+
+async function loadTycoonStatus() {
+    if (tycoonLoading) return;
+    tycoonLoading = true;
+    const { data, error } = await db.rpc("get_tycoon_status");
+    tycoonLoading = false;
+    if (error) {
+      showError(error, "Could not load Tycoon. The database game setup may not be installed yet.");
+      if (activeView === "tycoon") renderView();
+      return;
+    }
+    tycoonStatus = data;
+    if (activeView === "tycoon") renderView();
+}
+
+async function runTycoonAction(action) {
+    const rpcNames = {
+      collect: "collect_tycoon_income",
+      upgrade: "buy_tycoon_upgrade",
+      boss: "fight_tycoon_boss",
+    };
+    const { data, error } = await db.rpc(rpcNames[action]);
+    if (error) return showError(error, "Tycoon action could not be completed.");
+    if (action === "collect") toast(`Collected ${data} coins.`);
+    else if (action === "upgrade") toast("Shop upgraded!");
+    else toast(data.won ? `${data.boss_name} defeated! You earned ${data.reward} coins.` : `${data.boss_name} got away. Try again after the cooldown.`);
+    try {
+      await loadCommunity();
+      await loadTycoonStatus();
+      renderView();
+    } catch (refreshError) {
+      showError(refreshError, "Tycoon action completed, but the display could not refresh.");
+    }
 }
 
 function renderStaff() {
@@ -483,7 +660,7 @@ function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div>
     <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions.</div>
-    <div class="staff-tabs">${["Members", "VIP", "Moderator", "Manager", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
 }
 
@@ -513,9 +690,13 @@ function bindViewEvents() {
     } else toast(`${presenceUsers.length} members are online.`);
   }));
   $$("[data-action='apply']").forEach((button) => button.addEventListener("click", openApplicationForm));
+  $$("[data-open-suggestion]").forEach((button) => button.addEventListener("click", openSuggestionForm));
+  $$("[data-review-suggestion]").forEach((button) => button.addEventListener("click", () => reviewSuggestion(button.dataset.reviewSuggestion)));
+  $$("[data-publish-update]").forEach((button) => button.addEventListener("click", openUpdateForm));
   $$("[data-leader-filter]").forEach((button) => button.addEventListener("click", () => { leaderboardFilter = button.dataset.leaderFilter; renderView(); }));
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
+  $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
   $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", () => { staffTab = button.dataset.staffTab; renderView(); }));
   $$("[data-moderate]").forEach((button) => button.addEventListener("click", () => moderate(button.dataset.user, button.dataset.moderate)));
   $$("[data-approve]").forEach((button) => button.addEventListener("click", () => reviewApplication(button.dataset.approve, true)));
@@ -583,7 +764,7 @@ function openApplicationForm() {
   if (applications.some((application) => application.applicant_id === profile.id && application.status === "Pending")) {
     return toast("You already have a pending rank application.");
   }
-  const rankOptions = ["VIP", "Moderator", "Manager", "Co-Founder"]
+  const rankOptions = ["Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder"]
     .filter((rank) => rankLevel(rank) > rankLevel(profile.rank))
     .map((rank) => `<option>${rank}</option>`).join("");
   if (!rankOptions) return toast("You are already at the highest rank.");
