@@ -968,7 +968,7 @@ function openUsernameForm() {
       saveButton.disabled = false;
       return showError(error, "Could not update your sign-in username.");
     }
-    if (data.user?.email !== newAlias) {
+    if (data.user?.email?.toLowerCase() !== newAlias.toLowerCase()) {
       const { error: metadataError } = await db.auth.updateUser({ data: { username: oldUsername } });
       saveButton.disabled = false;
       if (metadataError) return showError(metadataError, "Could not restore your sign-in profile.");

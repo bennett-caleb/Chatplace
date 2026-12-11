@@ -23,7 +23,7 @@ begin
     '@users.chatplace.invalid';
   select u.email into current_login
     from auth.users u where u.id = (select auth.uid());
-  if current_login is distinct from expected_login then
+  if lower(current_login) is distinct from lower(expected_login) then
     raise exception 'The sign-in username change was not completed.';
   end if;
 
