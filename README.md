@@ -1,20 +1,21 @@
 # ChatPlace
 
-ChatPlace is a browser-based community chat with Supabase email authentication, shared live messages, online presence, rank applications, a shop, and staff tools. New accounts can register from the public link and start as Members.
+ChatPlace is a browser-based community chat with username-and-password sign-in, shared live messages, online presence, rank applications, a shop, and staff tools. New accounts can register from the public link and start as Members.
 
 ## Set up the backend
 
 1. Create a Supabase project.
 2. In its SQL Editor, run the complete [`supabase/schema.sql`](./supabase/schema.sql). This creates the tables, signup profile trigger, Realtime publication, avatar bucket, row-level security policies, and server-side RPCs.
 3. In Supabase **Project Settings → API**, copy the Project URL and the **publishable** key (the legacy anon key is also supported) into [`config.js`](./config.js). Both values are intentionally public browser configuration. **Never** put a service-role key in the site or repository.
-4. In Supabase **Authentication → URL Configuration**, set the Site URL to `https://bennett-caleb.github.io/Chatplace/` and add `https://bennett-caleb.github.io/Chatplace/**` to the redirect URL allow-list. Enable email/password sign-up. If email confirmation is on, use that same Pages URL as the email confirmation redirect.
-5. Caleb should create an account using the display name `Caleb Bennett`. After verifying the email, promote that exact account once in the SQL Editor, replacing the email below:
+4. In **Authentication → Sign In / Providers → Email**, keep the Email provider and sign-ups enabled, but turn **Confirm email** off. Supabase Auth still requires an internal email-shaped login identifier; ChatPlace generates a non-deliverable alias from each username. The site does not ask for a real email or send email.
+5. Before switching the live site to username sign-in, run [`supabase/username-password-migration.sql`](./supabase/username-password-migration.sql) in the SQL Editor. It deletes every existing account and its related messages, applications, inventory, moderation records, and avatar files. Everyone will need to register again. Do not run this if you need to keep existing account data.
+6. Caleb should create a new account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
    set rank = 'Founder'
-   where username = 'Caleb Bennett'
-     and id = (select id from auth.users where lower(email) = lower('CALEB_EMAIL_HERE'))
+   where lower(username) = lower('Caleb Bennett')
+     and status = 'active'
      and rank = 'Member';
    ```
 
@@ -32,13 +33,13 @@ GitHub Pages serves the static frontend; Supabase hosts authentication, database
 
 ## Run locally
 
-After configuring Supabase, serve the repository over HTTP (ES modules and auth redirects do not work from a `file://` URL):
+After configuring Supabase, serve the repository over HTTP (ES modules do not work from a `file://` URL):
 
 ```sh
 python3 -m http.server 8000
 ```
 
-Open `http://localhost:8000` and add `http://localhost:8000/**` to Supabase's redirect URL allow-list.
+Open `http://localhost:8000`.
 
 ## Server-enforced rules
 
@@ -49,5 +50,6 @@ Open `http://localhost:8000` and add `http://localhost:8000/**` to Supabase's re
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
 - Profile photos are limited to 2 MB and stored in each member's own avatar folder.
+- Login uses a generated, non-deliverable Supabase email alias; real email addresses are not collected. Forgotten passwords cannot be recovered by users.
 
 The Supabase publishable key is public by design; row-level security and restricted database functions are the security boundary. Do not disable RLS or add a service-role key to frontend configuration.
