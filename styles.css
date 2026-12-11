@@ -121,13 +121,18 @@ button { color: inherit; }
 .chat-head-actions { display: flex; gap: 7px; }
 .chat-head-actions button { background: transparent; border: 1px solid #30313b; border-radius: 7px; color: #a5a5b0; padding: 6px 9px; font-size: 10px; cursor: pointer; }
 .chat-head-actions button:hover { color: white; border-color: #51466d; }
-.messages { flex: 1; overflow-y: auto; padding: 19px 25px 10px; }
+.message-area { position: relative; flex: 1; min-height: 0; }
+.messages { height: 100%; min-height: 0; overflow-y: auto; padding: 19px 25px 10px; }
+.jump-to-latest { position: absolute; right: 24px; bottom: 14px; z-index: 2; border: 1px solid #625181; border-radius: 20px; padding: 8px 12px; background: #282334; color: #e4d8ff; box-shadow: 0 4px 18px #0007; font-size: 10px; cursor: pointer; }
+.jump-to-latest:hover { background: #39304c; }
 .date-divider { display: flex; align-items: center; gap: 13px; color: #777985; font-size: 9px; margin: 2px 0 18px; }
 .date-divider::before, .date-divider::after { content: ""; height: 1px; background: #292a33; flex: 1; }
 .message { display: flex; gap: 11px; margin: 0 0 19px; }
 .message .avatar { width: 34px; height: 34px; }
 .message-main { min-width: 0; }
 .message-meta { display: flex; align-items: center; gap: 7px; margin: 1px 0 5px; }
+.message-author { padding: 0; border: 0; background: transparent; color: #e4e3eb; font-size: 11px; font-weight: 600; cursor: pointer; }
+.message-author:hover { text-decoration: underline; }
 .message-delete { margin-left: auto; border: 0; background: transparent; color: #a7a0b7; font-size: 9px; cursor: pointer; opacity: .65; }
 .message:hover .message-delete, .message-delete:focus-visible { opacity: 1; }
 .message-delete:hover { color: #ff9ea4; }
@@ -336,11 +341,31 @@ button { color: inherit; }
 .profile-panel .avatar { width: 40px; height: 40px; }
 .profile-actions { display: flex; justify-content: space-between; gap: 8px; }
 .profile-actions button { flex: 1; }
+.profile-bio { margin: 0 0 14px; color: #c3c2cd; font-size: 10px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.field-hint { color: var(--muted); font-size: 8px; }
 .auth-card code { color: #c9b8ff; overflow-wrap: anywhere; }
 .auth-gate.hidden { display: none; }
 .shop-tag { color: #92dec0; background: #233a32; border-radius: 4px; padding: 2px 5px; font-size: 8px; line-height: 1.2; }
+.shop-title { color: #f0d48c; background: #3c3425; border-radius: 4px; padding: 2px 5px; font-size: 8px; line-height: 1.2; }
 .name-effect.stardust { text-shadow: 0 0 9px #bda2ff99; }
 .name-effect.golden-hour { text-shadow: 0 0 8px #f4c77888; }
+.name-effect.fire { text-shadow: 0 0 5px #ff5b35, 0 0 13px #ff8a24; animation: fire-flicker 1.4s ease-in-out infinite alternate; }
+.name-effect.glitch { text-shadow: 1px 0 #ff4d9d, -1px 0 #4de7ff; animation: glitch-pulse 1.2s steps(2, end) infinite; }
+.name-effect.neon-pulse { text-shadow: 0 0 5px currentColor, 0 0 13px #b16cff; animation: neon-pulse 1.5s ease-in-out infinite alternate; }
+.name-effect.ice { text-shadow: 0 0 5px #9bf6ff, 0 0 13px #66bfff; }
+.name-effect.toxic { text-shadow: 0 0 5px #a8e063, 0 0 13px #4cd964; }
+.name-effect.electric { text-shadow: 0 0 5px #fff28a, 0 0 12px #ffd43b; }
+.name-effect.shadow { text-shadow: 2px 2px 4px #000, 0 0 10px #8d78c8; }
+.name-effect.rainbow { animation: rainbow-glow 3s linear infinite; }
+@keyframes fire-flicker { from { filter: brightness(.9); } to { filter: brightness(1.25); } }
+@keyframes glitch-pulse { 50% { text-shadow: -2px 1px #ff4d9d, 2px -1px #4de7ff; } }
+@keyframes neon-pulse { from { filter: brightness(.85); } to { filter: brightness(1.35); } }
+@keyframes rainbow-glow {
+  0% { text-shadow: 0 0 8px #ff6b6b; }
+  33% { text-shadow: 0 0 8px #ffd166; }
+  66% { text-shadow: 0 0 8px #70a1ff; }
+  100% { text-shadow: 0 0 8px #d980fa; }
+}
 .tycoon-level-card { display: grid; gap: 12px; padding: 15px 17px; border: 1px solid #39334b; border-radius: 10px; background: linear-gradient(120deg, #242033, #1a1b22); }
 .tycoon-level-card > div:first-child { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .level-pill, .title-pill { border-radius: 5px; padding: 5px 7px; color: #e2d7ff; background: #38304c; font-size: 8px; font-weight: 700; letter-spacing: .5px; }
@@ -413,3 +438,6 @@ span.solitaire-card { cursor: default; }
 @media (max-width: 900px) { .tycoon-grid { grid-template-columns: 1fr; } .tycoon-card { min-height: 220px; } }
 @media (max-width: 900px) { .boss-grid, .upgrade-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .boss-overview { grid-template-columns: 1fr; } .game-catalog, .link-grid { grid-template-columns: 1fr; } .solitaire-page .page-heading-row { gap: 11px; } .mining-coming-soon { align-items: start; flex-wrap: wrap; } .mining-coming-soon .coming-soon-pill { margin-left: 58px; } }
+@media (prefers-reduced-motion: reduce) {
+  .name-effect.fire, .name-effect.glitch, .name-effect.neon-pulse, .name-effect.rainbow { animation: none; }
+}

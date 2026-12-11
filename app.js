@@ -29,6 +29,8 @@ let messages = [];
 let shopItems = [];
 let inventory = [];
 let memberInventories = [];
+let inventoryLoadedUserIds = new Set();
+let profileLookupIds = new Set();
 let moderationActions = [];
 let presenceUsers = [];
 let tycoonStatus;
@@ -217,6 +219,10 @@ async function onSession(nextSession) {
     profiles = [];
     messages = [];
     notifications = [];
+    memberInventories = [];
+    inventory = [];
+    inventoryLoadedUserIds = new Set();
+    profileLookupIds = new Set();
     updateNotificationsBadge();
     await closeRealtime();
     authMessage = "";
@@ -277,19 +283,31 @@ async function loadCommunity() {
     db.from("channels").select("slug").order("created_at", { ascending: true }),
     db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
     db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
-    db.from("inventory").select("user_id,item_id"),
-    db.from("moderation_actions").select("id,actor_id,target_id,action,reason,created_at,expires_at").order("created_at", { ascending: false }).limit(50),
+    db.from("inventory").select("user_id,item_id,purchased_at").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
   ]);
   const failed = results.find((result) => result.error);
   if (failed) throw failed.error;
   [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
-  memberInventories = results[4].data;
+  memberInventories = [
+    ...memberInventories.filter((item) => item.user_id !== profile.id),
+    ...results[4].data,
+  ];
   inventory = memberInventories.filter((item) => item.user_id === profile.id).map((item) => item.item_id);
-  moderationActions = results[5].data;
+  inventoryLoadedUserIds.add(profile.id);
   profile = profiles.find((item) => item.id === session.user.id) || profile;
   if (!channels.some((channel) => channel.slug === currentChannel)) currentChannel = channels[0]?.slug || "general";
   renderSidebarChannels();
   updateWallet();
+}
+
+async function loadModerationActions() {
+  if (!isStaff()) return;
+  const { data, error } = await db.from("moderation_actions")
+    .select("id,actor_id,target_id,action,reason,created_at,expires_at")
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  moderationActions = data;
 }
 
 async function loadNotifications() {
@@ -391,13 +409,31 @@ function showView(view) {
   if (view === "suggestions") void loadSuggestions();
   else if (view === "updates") void loadSiteUpdates();
   else if (view === "links") void loadCommunityLinks();
+  else if (view === "staff" && staffTab === "Logs") {
+    void loadModerationActions()
+      .then(() => { if (activeView === "staff") renderView(); })
+      .catch((error) => showError(error, "Could not load moderation history."));
+  }
   renderView();
+  if (view === "chat") scrollToLatest(false);
   if (view === "tycoon") {
     void loadTycoonStatus();
     tycoonRefreshTimer = setInterval(() => {
-      if (tycoonStatus) renderView();
+      if (tycoonStatus) updateTycoonClaimControl();
     }, 1000);
   }
+}
+
+function updateTycoonClaimControl() {
+  if (activeView !== "tycoon" || tycoonTab !== "bosses") return;
+  const button = $("[data-tycoon-action='collect']");
+  if (!button || !tycoonStatus) return;
+  const elapsedSeconds = Math.min(18000, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
+  const claimAmount = elapsedSeconds * tycoonStatus.income_per_second;
+  button.disabled = claimAmount < 10;
+  button.textContent = claimAmount < 10
+    ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec`
+    : `Collect ${claimAmount.toLocaleString()} coins`;
 }
 
 function renderView() {
@@ -428,9 +464,12 @@ function renderChat() {
     <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
       <div class="chat-head-actions"><button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
     </div>
-    <div class="messages" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
-      ${visibleMessages.map(renderMessage).join("")}
-      ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}
+    <div class="message-area">
+      <div class="messages" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
+        ${visibleMessages.map(renderMessage).join("")}
+        ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}
+      </div>
+      <button class="jump-to-latest hidden" id="jump-to-latest" type="button">↓ Jump to latest</button>
     </div>
     <div class="composer-wrap"><form class="composer" id="message-form"><button type="button" class="attach-button" aria-label="Upload profile picture" title="Update profile picture" id="upload-avatar">＋</button>
       <textarea id="message-input" rows="1" maxlength="1000" placeholder="Message #${escapeHTML(currentChannel)}" aria-label="Write a message" ${!channelExists ? "disabled" : ""}></textarea>
@@ -449,14 +488,16 @@ function renderMessage(message) {
     .filter(Boolean);
   const colorItem = ownedItems.find((item) => item.effect_type === "color");
   const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
-  const nameEffectClass = nameEffect?.id === "stardust" ? "stardust" : nameEffect?.id === "golden-hour" ? "golden-hour" : "";
-  const nameTags = ownedItems.filter((item) => item.effect_type === "tag").slice(0, 3);
+  const nameEffectClass = ["stardust", "golden-hour", "fire", "glitch", "neon-pulse", "ice", "toxic", "electric", "shadow", "rainbow"]
+    .includes(nameEffect?.id) ? nameEffect.id : "";
+  const nameTags = ownedItems.filter((item) => item.effect_type === "tag" && item.category !== "Titles").slice(0, 3);
+  const titleItem = ownedItems.find((item) => item.category === "Titles");
   const canDelete = message.author_id === profile.id
     || (isStaff() && rankLevel(profile.rank) > rankLevel(user.rank || "Member"));
   const deleteButton = canDelete
     ? `<button class="message-delete" data-delete-message="${message.id}" aria-label="Delete message" title="Delete message">Delete</button>`
     : "";
-  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}</div><div class="message-text">${formatted}</div></div></article>`;
+  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><button class="message-author ${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" data-profile-id="${escapeHTML(user.id)}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</button>${titleItem ? `<span class="shop-title">${escapeHTML(titleItem.name)}</span>` : ""}${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}</div><div class="message-text">${formatted}</div></div></article>`;
 }
 
 async function loadMessages() {
@@ -464,7 +505,81 @@ async function loadMessages() {
     .select("id,channel,author_id,content,created_at,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
     .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
   if (error) throw error;
+  await loadInventoryForUsers(data.map((row) => row.author_id));
   messages = data.reverse().map((row) => ({ ...row, author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" } }));
+}
+
+async function loadInventoryForUsers(userIds) {
+  const missingIds = [...new Set(userIds)].filter((id) => !inventoryLoadedUserIds.has(id));
+  if (!missingIds.length) return;
+  const { data, error } = await db.from("inventory")
+    .select("user_id,item_id,purchased_at")
+    .in("user_id", missingIds)
+    .order("purchased_at", { ascending: false });
+  if (error) throw error;
+  memberInventories.push(...data);
+  missingIds.forEach((id) => inventoryLoadedUserIds.add(id));
+}
+
+function appendMessage(row) {
+  if (messages.some((message) => message.id === row.id)) return false;
+  const knownAuthor = row.profiles || profiles.find((person) => person.id === row.author_id);
+  const author = knownAuthor
+    || { id: row.author_id, username: "Member", rank: "Member" };
+  messages = [...messages, { ...row, author }]
+    .sort((left, right) => new Date(left.created_at) - new Date(right.created_at))
+    .slice(-100);
+  if (!knownAuthor && !profileLookupIds.has(row.author_id)) {
+    profileLookupIds.add(row.author_id);
+    void db.from("profiles")
+      .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+      .eq("id", row.author_id)
+      .single()
+      .then(({ data, error }) => {
+        if (error) throw error;
+        profiles.push(data);
+        const message = messages.find((entry) => entry.id === row.id);
+        if (message) message.author = data;
+        if (activeView === "chat") renderChatPreservingPosition();
+      })
+      .catch((error) => showError(error, "Could not load this message author."))
+      .finally(() => profileLookupIds.delete(row.author_id));
+  }
+  if (!inventoryLoadedUserIds.has(author.id)) {
+    void loadInventoryForUsers([author.id])
+      .then(() => { if (activeView === "chat") renderChatPreservingPosition(); })
+      .catch((error) => showError(error, "Could not load this member's shop items."));
+  }
+  return true;
+}
+
+function scrollToLatest(smooth = true) {
+  const messageList = $("#messages-list");
+  if (!messageList) return;
+  if (smooth) messageList.scrollTo({ top: messageList.scrollHeight, behavior: "smooth" });
+  else messageList.scrollTop = messageList.scrollHeight;
+  updateJumpButton();
+}
+
+function updateJumpButton() {
+  const messageList = $("#messages-list");
+  const button = $("#jump-to-latest");
+  if (!messageList || !button) return;
+  const atBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+  button.classList.toggle("hidden", atBottom);
+}
+
+function renderChatPreservingPosition() {
+  const messageList = $("#messages-list");
+  if (!messageList || activeView !== "chat") return renderView();
+  const previousScrollTop = messageList.scrollTop;
+  const wasNearBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+  renderView();
+  if (wasNearBottom) scrollToLatest(false);
+  else {
+    $("#messages-list").scrollTop = previousScrollTop;
+    updateJumpButton();
+  }
 }
 
 async function subscribeMessages() {
@@ -472,42 +587,43 @@ async function subscribeMessages() {
   messageSubscription = db.channel(`messages:${currentChannel}`)
     .on("postgres_changes", {
       event: "INSERT", schema: "public", table: "messages", filter: `channel=eq.${currentChannel}`,
-    }, async () => {
+    }, (payload) => {
       const input = $("#message-input");
       const draft = input?.value || "";
       const hadFocus = document.activeElement === input;
       const messageList = $("#messages-list");
       const wasNearBottom = messageList && messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
-      try {
-        await loadMessages();
-        if (activeView === "chat") {
-          renderView();
-          $("#message-input").value = draft;
-          if (hadFocus) $("#message-input").focus();
-          if (wasNearBottom) $("#messages-list").scrollTop = $("#messages-list").scrollHeight;
+      const previousScrollTop = messageList?.scrollTop || 0;
+      const added = appendMessage(payload.new);
+      if (added && activeView === "chat") {
+        renderView();
+        const currentInput = $("#message-input");
+        currentInput.value = draft;
+        if (hadFocus) currentInput.focus();
+        if (payload.new.author_id === profile.id || wasNearBottom) scrollToLatest(false);
+        else {
+          $("#messages-list").scrollTop = previousScrollTop;
+          updateJumpButton();
         }
-      } catch (error) {
-        showError(error, "Could not refresh real-time messages.");
       }
     })
     .on("postgres_changes", {
       event: "DELETE", schema: "public", table: "messages",
-    }, async () => {
-      try {
-        await loadMessages();
+    }, (payload) => {
+      const remaining = messages.filter((message) => message.id !== payload.old.id);
+      if (remaining.length !== messages.length) {
+        messages = remaining;
         if (activeView === "chat") renderView();
-      } catch (error) {
-        showError(error, "Could not refresh messages after a deletion.");
       }
     })
     .on("postgres_changes", {
       event: "UPDATE", schema: "public", table: "profiles",
+      filter: `id=eq.${profile.id}`,
     }, (payload) => {
       const updatedProfile = payload.new;
       const ownIndex = profiles.findIndex((person) => person.id === updatedProfile.id);
       if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...updatedProfile };
       if (updatedProfile.id === profile.id) profile = { ...profile, ...updatedProfile };
-      if (updatedProfile.id !== profile.id && ownIndex < 0 && updatedProfile.status === "active") profiles.push(updatedProfile);
       if (updatedProfile.status !== "active") profiles = profiles.filter((person) => person.id !== updatedProfile.id || person.id === profile.id);
       if (updatedProfile.id === profile.id) updateWallet();
       if (updatedProfile.id === profile.id && profile.status !== "active") {
@@ -704,7 +820,7 @@ function renderApplication(application) {
 
 function renderShop() {
   const items = shopItems.filter((item) => selectedShopCategory === "All" || item.category === selectedShopCategory);
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Earn chatpoints just by being part of the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span><span class="balance-chip">✦ ${profile.chatpoints}</span></div></div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Your newest name color and effect are equipped automatically. Earn chatpoints just by being part of the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span><span class="balance-chip">✦ ${profile.chatpoints}</span></div></div>
     <div class="shop-tabs">${SHOP_CATEGORIES.map((category) => `<button class="filter-chip ${selectedShopCategory === category ? "active" : ""}" data-shop-category="${category}">${category}</button>`).join("")}</div>
     <div class="shop-grid">${items.map((item) => {
       const owned = inventory.includes(item.id);
@@ -1005,9 +1121,8 @@ async function runTycoonAction(action) {
       ? `${data.boss_name} defeated with ${data.damage} damage! You earned ${data.reward} coins.`
       : `${data.boss_name} held on. Your ${data.damage} damage still earned experience; try again after the cooldown.`);
     try {
-      await loadCommunity();
+      await refreshOwnProfile();
       await loadTycoonStatus();
-      renderView();
     } catch (refreshError) {
       showError(refreshError, "Tycoon action completed, but the display could not refresh.");
     }
@@ -1018,12 +1133,23 @@ async function buyTycoonBusiness(businessId) {
   if (error) return showError(error, "Business purchase could not be completed.");
   toast("Business bought! Its income is now earning coins per second.");
   try {
-    await loadCommunity();
+    await refreshOwnProfile();
     await loadTycoonStatus();
-    renderView();
   } catch (refreshError) {
     showError(refreshError, "Business bought, but the display could not refresh.");
   }
+}
+
+async function refreshOwnProfile() {
+  const { data, error } = await db.from("profiles")
+    .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+    .eq("id", profile.id)
+    .single();
+  if (error) throw error;
+  profile = { ...profile, ...data };
+  const ownIndex = profiles.findIndex((person) => person.id === profile.id);
+  if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...profile };
+  updateWallet();
 }
 
 function renderStaff() {
@@ -1121,9 +1247,19 @@ function bindViewEvents() {
   $$("[data-solitaire-target]").forEach((target) => target.addEventListener("click", () => {
     if (solitaireSelection && moveSolitaireSelection(target.dataset.solitaireTarget, Number(target.dataset.pile))) renderView();
   }));
+  $$("[data-profile-id]").forEach((button) => button.addEventListener("click", () => openMemberProfile(button.dataset.profileId)));
+  $("#messages-list")?.addEventListener("scroll", updateJumpButton);
+  $("#jump-to-latest")?.addEventListener("click", () => scrollToLatest());
   $$("[data-link-submit]").forEach((button) => button.addEventListener("click", openLinkForm));
   $$("[data-link-review]").forEach((button) => button.addEventListener("click", () => reviewCommunityLink(button.dataset.linkReview, button.dataset.decision)));
-  $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", () => { staffTab = button.dataset.staffTab; renderView(); }));
+  $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", async () => {
+    staffTab = button.dataset.staffTab;
+    if (staffTab === "Logs") {
+      try { await loadModerationActions(); }
+      catch (error) { showError(error, "Could not load moderation history."); }
+    }
+    renderView();
+  }));
   $$("[data-moderate]").forEach((button) => button.addEventListener("click", () => moderate(button.dataset.user, button.dataset.moderate)));
   $$("[data-assign-rank]").forEach((button) => button.addEventListener("click", () => {
     const selector = button.closest(".rank-assignment-control").querySelector("select");
@@ -1148,18 +1284,18 @@ async function sendMessage(event) {
     input.value = "";
     return runCommand(content);
   }
-  const { error } = await db.from("messages").insert({
+  const { data, error } = await db.from("messages").insert({
     channel: currentChannel, author_id: profile.id, content,
-  });
+  }).select("id,channel,author_id,content,created_at").single();
   if (error) return showError(error, "Message was not sent.");
-  input.value = "";
-  input.focus();
   try {
-    await loadMessages();
-    renderView();
-    $("#messages-list").scrollTop = $("#messages-list").scrollHeight;
+    if (appendMessage(data)) renderView();
+    const currentInput = $("#message-input");
+    currentInput.value = "";
+    currentInput.focus();
+    scrollToLatest();
   } catch (refreshError) {
-    showError(refreshError, "Message sent, but the chat could not refresh.");
+    showError(refreshError, "Message sent, but the chat could not update.");
   }
 }
 
@@ -1191,9 +1327,11 @@ async function runCommand(raw) {
   } else {
     return toast("Unknown command. Try /help.");
   }
-  const { error } = await db.from("messages").insert({ channel: currentChannel, author_id: profile.id, content });
+  const { data, error } = await db.from("messages").insert({ channel: currentChannel, author_id: profile.id, content })
+    .select("id,channel,author_id,content,created_at").single();
   if (error) return showError(error, "Command could not be posted.");
-  try { await loadMessages(); renderView(); } catch (refreshError) { showError(refreshError, "Command posted but chat could not refresh."); }
+  if (appendMessage(data)) renderView();
+  scrollToLatest();
 }
 
 async function runModerationCommand(command, input) {
@@ -1364,7 +1502,7 @@ async function moderate(targetId, action) {
     modal.close();
     try {
       await refreshCommunityAndView();
-      moderationActions = (await db.from("moderation_actions").select("id,actor_id,target_id,action,reason,created_at,expires_at").order("created_at", { ascending: false }).limit(50)).data;
+      if (staffTab === "Logs") await loadModerationActions();
       renderView();
       toast(`${target.username} has been ${{ warn: "warned", mute: "muted", ban: "banned", terminate: "terminated" }[action]}.`);
     } catch (refreshError) { showError(refreshError, "Action completed, but staff records could not refresh."); }
@@ -1447,6 +1585,68 @@ function showModal(title, body, description = "") {
   return modal;
 }
 
+async function openMemberProfile(userId) {
+  let member = userId === profile.id
+    ? profile
+    : profiles.find((person) => person.id === userId)
+      || messages.find((message) => message.author.id === userId)?.author;
+  let bioAvailable = true;
+  try {
+    let result = await db.from("profiles")
+      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
+      .eq("id", userId)
+      .single();
+    if (result.error && ["42703", "PGRST204"].includes(result.error.code)) {
+      bioAvailable = false;
+      result = await db.from("profiles")
+        .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+        .eq("id", userId)
+        .single();
+    }
+    if (result.error) throw result.error;
+    member = { ...member, ...result.data, bio: result.data.bio || "" };
+    if (userId === profile.id) profile = { ...profile, ...member };
+    const memberIndex = profiles.findIndex((person) => person.id === userId);
+    if (memberIndex >= 0) profiles[memberIndex] = { ...profiles[memberIndex], ...member };
+  } catch (error) {
+    return showError(error, "Could not load this profile.");
+  }
+  if (!member) return toast("That profile is not available.");
+  const isOwnProfile = member.id === profile.id;
+  const bioSection = isOwnProfile
+    ? bioAvailable
+      ? `<form id="bio-form"><div class="form-field"><label for="profile-bio">Your bio</label><textarea id="profile-bio" maxlength="280" placeholder="Tell everyone a little about yourself...">${escapeHTML(member.bio || "")}</textarea><small class="field-hint">Up to 280 characters. Visible to other members.</small></div><button class="secondary-button" type="submit">Save bio</button></form>`
+      : '<p class="profile-bio">Run the updated community-interactions.sql migration to enable profile bios.</p>'
+    : `<p class="profile-bio">${escapeHTML(member.bio || "No bio yet.")}</p>`;
+  const profileActions = isOwnProfile
+    ? `<div class="profile-actions"><button class="secondary-button" id="change-username">Change username</button><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`
+    : "";
+  const modal = showModal(
+    isOwnProfile ? "Your profile" : `${escapeHTML(member.username)}'s profile`,
+    `<div class="profile-panel">${avatar(member)}<div class="application-person"><strong>${escapeHTML(member.username)}</strong><small>${rankLabel(member.rank)}</small></div></div>${bioSection}${profileActions}`
+  );
+  if (!isOwnProfile) return modal;
+  $("#bio-form", modal)?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const bio = $("#profile-bio", modal).value.trim();
+    const { data, error } = await db.from("profiles").update({ bio })
+      .eq("id", profile.id)
+      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
+      .single();
+    if (error) return showError(error, "Could not save your bio.");
+    profile = data;
+    const ownIndex = profiles.findIndex((person) => person.id === profile.id);
+    if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...profile };
+    modal.close();
+    if (activeView === "chat") renderView();
+    toast("Bio saved.");
+  });
+  $("#change-username", modal).addEventListener("click", () => { modal.close(); openUsernameForm(); });
+  $("#change-avatar", modal).addEventListener("click", () => { modal.close(); $("#avatar-upload").click(); });
+  $("#sign-out", modal).addEventListener("click", logout);
+  return modal;
+}
+
 function bindGlobalEvents() {
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => showView(button.dataset.view)));
   $("#notification-button").addEventListener("click", openNotifications);
@@ -1461,11 +1661,7 @@ function bindGlobalEvents() {
     catch (loadError) { showError(loadError, "Channel created, but the channel list could not refresh."); }
   });
   $("#profile-button").addEventListener("click", () => {
-    const modal = showModal("Your profile", `<div class="profile-panel">${avatar(profile)}<div class="application-person"><strong>${escapeHTML(profile.username)}</strong><small>${rankLabel(profile.rank)}</small></div></div>
-      <div class="profile-actions"><button class="secondary-button" id="change-username">Change username</button><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`);
-    $("#change-username", modal).addEventListener("click", () => { modal.close(); openUsernameForm(); });
-    $("#change-avatar", modal).addEventListener("click", () => { modal.close(); $("#avatar-upload").click(); });
-    $("#sign-out", modal).addEventListener("click", logout);
+    openMemberProfile(profile.id);
   });
   $("#avatar-upload").addEventListener("change", uploadAvatar);
   $("#wallet-open").addEventListener("click", () => showView("shop"));
@@ -1482,13 +1678,9 @@ async function deleteChatMessage(messageId) {
   if (!window.confirm("Delete this message? This cannot be undone.")) return;
   const { error } = await db.rpc("delete_chat_message", { message_id: Number(messageId) });
   if (error) return showError(error, "Message could not be deleted.");
-  try {
-    await loadMessages();
-    if (activeView === "chat") renderView();
-    toast("Message deleted.");
-  } catch (refreshError) {
-    showError(refreshError, "Message deleted, but chat could not refresh.");
-  }
+  messages = messages.filter((message) => message.id !== Number(messageId));
+  if (activeView === "chat") renderView();
+  toast("Message deleted.");
 }
 
 async function uploadAvatar(event) {
@@ -1506,7 +1698,7 @@ async function uploadAvatar(event) {
   const { data, error } = await db.from("profiles").update({ avatar_url: publicUrl.publicUrl })
     .eq("id", profile.id).select("id,username,avatar_url,rank,status,coins,gems,chatpoints").single();
   if (error) return showError(error, "Could not update your profile picture.");
-  profile = data;
+  profile = { ...profile, ...data };
   const index = profiles.findIndex((person) => person.id === profile.id);
   if (index >= 0) profiles[index] = profile;
   if (previousUrl?.includes("/avatars/")) {

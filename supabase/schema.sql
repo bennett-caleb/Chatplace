@@ -10,6 +10,7 @@ create table if not exists public.profiles (
     and username !~ '  +'
   ),
   avatar_url text,
+  bio text not null default '' check (char_length(bio) <= 280),
   rank text not null default 'Member'
     check (rank in ('Member', 'Homie', 'Right Hand Man', 'GF', 'VIP', 'Moderator', 'Manager', 'Co-Founder', 'Founder')),
   status text not null default 'active'
@@ -975,7 +976,7 @@ revoke all on public.tycoon_states from public, anon, authenticated;
 grant select on public.profiles, public.channels, public.messages, public.rank_applications,
   public.moderation_actions, public.shop_items, public.inventory, public.suggestions, public.site_updates to authenticated;
 revoke update (username, avatar_url) on public.profiles from authenticated;
-grant update (avatar_url) on public.profiles to authenticated;
+grant update (avatar_url, bio) on public.profiles to authenticated;
 grant insert (channel, author_id, content) on public.messages to authenticated;
 grant insert (applicant_id, desired_rank, answer) on public.rank_applications to authenticated;
 
@@ -1049,7 +1050,48 @@ values
   ('rose-name', 'Rose petal', 'A warm rose tint for your name.', 'Name colors', 8, 'gems', 'Aa', 'color', '#f29bb2'),
   ('stardust', 'Stardust', 'A subtle shimmer for your messages.', 'Name effects', 12, 'gems', '✧', 'effect', 'Stardust'),
   ('golden-hour', 'Golden hour', 'Let your name catch the light.', 'Name effects', 170, 'coins', '☀', 'effect', 'Golden hour'),
-  ('bonus-points', 'Point boost', 'Add 100 chatpoints to your balance.', 'Extras', 65, 'coins', '✦', 'points', '100')
+  ('bonus-points', 'Point boost', 'Add 100 chatpoints to your balance.', 'Extras', 65, 'coins', '✦', 'points', '100'),
+  ('kind-heart-tag', 'Kind heart', 'Make every chat a little kinder.', 'Tags', 90, 'coins', '💗', 'tag', 'Kind heart'),
+  ('bookworm-tag', 'Bookworm', 'Always carrying another story.', 'Tags', 110, 'coins', '📚', 'tag', 'Bookworm'),
+  ('gamer-tag', 'Gamer', 'Here for one more round.', 'Tags', 125, 'coins', '🎮', 'tag', 'Gamer'),
+  ('artist-tag', 'Artist', 'Making the world more colorful.', 'Tags', 125, 'coins', '🎨', 'tag', 'Artist'),
+  ('music-lover-tag', 'Music lover', 'Every moment needs a soundtrack.', 'Tags', 140, 'chatpoints', '🎵', 'tag', 'Music lover'),
+  ('pet-pal-tag', 'Pet pal', 'Best friends have paws.', 'Tags', 115, 'coins', '🐾', 'tag', 'Pet pal'),
+  ('space-fan-tag', 'Space fan', 'Head in the stars.', 'Tags', 160, 'coins', '🪐', 'tag', 'Space fan'),
+  ('meme-lord-tag', 'Meme lord', 'Keeping the group chat laughing.', 'Tags', 180, 'chatpoints', '😎', 'tag', 'Meme lord'),
+  ('helper-tag', 'Helpful', 'A friendly hand when you need one.', 'Tags', 180, 'coins', '🤝', 'tag', 'Helpful'),
+  ('chill-vibes-tag', 'Chill vibes', 'Relax and enjoy the conversation.', 'Tags', 100, 'coins', '🌿', 'tag', 'Chill vibes'),
+  ('team-player-tag', 'Team player', 'Better together.', 'Tags', 155, 'chatpoints', '🧩', 'tag', 'Team player'),
+  ('chat-champion-title', 'Chat Champion', 'A champion of good conversation.', 'Titles', 275, 'coins', '🏆', 'title', 'Chat Champion'),
+  ('kindness-keeper-title', 'Kindness Keeper', 'Always making room for others.', 'Titles', 240, 'coins', '💛', 'title', 'Kindness Keeper'),
+  ('veteran-title', 'Chat Veteran', 'A familiar face around the community.', 'Titles', 12, 'gems', '🎖️', 'title', 'Chat Veteran'),
+  ('conversation-pro-title', 'Conversation Pro', 'You always know what to say.', 'Titles', 310, 'coins', '💬', 'title', 'Conversation Pro'),
+  ('cosmic-explorer-title', 'Cosmic Explorer', 'Exploring every corner of the galaxy.', 'Titles', 16, 'gems', '🚀', 'title', 'Cosmic Explorer'),
+  ('brainy-bunch-title', 'Big Brain', 'Ideas for days.', 'Titles', 220, 'coins', '🧠', 'title', 'Big Brain'),
+  ('speed-typer-title', 'Speed Typer', 'Fast fingers, friendly messages.', 'Titles', 260, 'coins', '⌨️', 'title', 'Speed Typer'),
+  ('creative-soul-title', 'Creative Soul', 'Always making something wonderful.', 'Titles', 280, 'chatpoints', '✨', 'title', 'Creative Soul'),
+  ('good-friend-title', 'Good Friend', 'Someone everyone is glad to see.', 'Titles', 300, 'coins', '🫶', 'title', 'Good Friend'),
+  ('comet-chaser-title', 'Comet Chaser', 'A little sparkle goes a long way.', 'Titles', 18, 'gems', '☄️', 'title', 'Comet Chaser'),
+  ('social-butterfly-title', 'Social Butterfly', 'Making friends in every channel.', 'Titles', 325, 'coins', '🦋', 'title', 'Social Butterfly'),
+  ('red-name', 'Crimson', 'A bold, bright red name color.', 'Name colors', 7, 'gems', 'Aa', 'color', '#ff6b6b'),
+  ('orange-name', 'Ember orange', 'A warm orange name color.', 'Name colors', 7, 'gems', 'Aa', 'color', '#ff9f43'),
+  ('sunset-name', 'Sunset gold', 'A golden sunset for your name.', 'Name colors', 7, 'gems', 'Aa', 'color', '#ffd166'),
+  ('sky-name', 'Clear sky', 'A bright blue name color.', 'Name colors', 7, 'gems', 'Aa', 'color', '#70a1ff'),
+  ('cyan-name', 'Electric cyan', 'A crisp cyan name color.', 'Name colors', 8, 'gems', 'Aa', 'color', '#4ddde0'),
+  ('teal-name', 'Deep teal', 'A cool teal name color.', 'Name colors', 130, 'coins', 'Aa', 'color', '#2ec4b6'),
+  ('pink-name', 'Bubblegum', 'A playful pink name color.', 'Name colors', 8, 'gems', 'Aa', 'color', '#ff70a6'),
+  ('magenta-name', 'Magenta pop', 'A bright pop of magenta.', 'Name colors', 8, 'gems', 'Aa', 'color', '#d980fa'),
+  ('lime-name', 'Lime spark', 'A lively lime-green name color.', 'Name colors', 140, 'coins', 'Aa', 'color', '#a8e063'),
+  ('ice-name-color', 'Glacier blue', 'A cool, frosty blue name color.', 'Name colors', 150, 'coins', 'Aa', 'color', '#9bf6ff'),
+  ('coral-name', 'Coral reef', 'A warm coral name color.', 'Name colors', 8, 'gems', 'Aa', 'color', '#ff8066'),
+  ('fire', 'Fire', 'A fiery glow for your display name.', 'Name effects', 15, 'gems', '🔥', 'effect', 'Fire'),
+  ('glitch', 'Glitch', 'A digital glitch effect for your name.', 'Name effects', 18, 'gems', '⚡', 'effect', 'Glitch'),
+  ('neon-pulse', 'Neon pulse', 'A bright, pulsing neon glow.', 'Name effects', 200, 'coins', '💡', 'effect', 'Neon pulse'),
+  ('ice', 'Ice', 'A crisp icy glow for your name.', 'Name effects', 180, 'coins', '❄️', 'effect', 'Ice'),
+  ('toxic', 'Toxic', 'A vivid green radioactive glow.', 'Name effects', 18, 'gems', '☢️', 'effect', 'Toxic'),
+  ('electric', 'Electric', 'A crackling electric glow.', 'Name effects', 18, 'gems', '⚡', 'effect', 'Electric'),
+  ('shadow', 'Shadow', 'A mysterious dark aura.', 'Name effects', 220, 'coins', '🌑', 'effect', 'Shadow'),
+  ('rainbow', 'Rainbow', 'A colorful shifting glow.', 'Name effects', 22, 'gems', '🌈', 'effect', 'Rainbow')
 on conflict (id) do nothing;
 
 -- Public reads are intentional for profile pictures; uploads are restricted to
