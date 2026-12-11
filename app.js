@@ -650,6 +650,73 @@ async function moderate(targetId, action) {
   });
 }
 
+function openUsernameForm() {
+  const modal = showModal("Change username", `<p class="page-description">You’ll use the new username to sign in. Email and password recovery are unavailable, so keep your password safe.</p>
+    <form id="username-form"><div class="form-field"><label for="new-username">New username</label><input id="new-username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_ ]+" autocomplete="off" required value="${escapeHTML(profile.username)}" /></div>
+    <div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button class="primary-button" type="submit">Save username</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#username-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const username = $("#new-username", modal).value.trim();
+    if (!/^[A-Za-z0-9_ ]{3,24}$/.test(username) || /  +/.test(username)) {
+      return toast("Use 3–24 letters, numbers, spaces, or underscores. Avoid double spaces.");
+    }
+    if (username.toLowerCase() === profile.username.toLowerCase()) {
+      return toast("That is already your username.");
+    }
+
+    const saveButton = $("button[type='submit']", event.currentTarget);
+    saveButton.disabled = true;
+    const oldUsername = profile.username;
+    const oldAlias = authEmailForUsername(oldUsername);
+    const newAlias = authEmailForUsername(username);
+    const { data, error } = await db.auth.updateUser({
+      email: newAlias,
+      data: { username },
+    });
+    if (error) {
+      saveButton.disabled = false;
+      return showError(error, "Could not update your sign-in username.");
+    }
+    if (data.user?.email !== newAlias) {
+      const { error: metadataError } = await db.auth.updateUser({ data: { username: oldUsername } });
+      saveButton.disabled = false;
+      if (metadataError) return showError(metadataError, "Could not restore your sign-in profile.");
+      return toast("Turn off Confirm email in Supabase before changing usernames.");
+    }
+
+    const { error: profileError } = await db.rpc("change_username", { new_username: username });
+    if (profileError) {
+      const { error: rollbackError } = await db.auth.updateUser({
+        email: oldAlias,
+        data: { username: oldUsername },
+      });
+      saveButton.disabled = false;
+      if (rollbackError) {
+        console.error("Could not roll back the username sign-in change.", rollbackError);
+        return showError(new Error("The profile update failed and the sign-in name could not be restored. Contact a site administrator before signing out."), "Username update needs administrator help.");
+      }
+      return showError(profileError, "Could not update your profile username.");
+    }
+
+    profile = { ...profile, username };
+    const profileIndex = profiles.findIndex((person) => person.id === profile.id);
+    if (profileIndex >= 0) profiles[profileIndex] = { ...profiles[profileIndex], username };
+    if (presenceSubscription) {
+      const { error: presenceError } = await presenceSubscription.track({
+        user_id: profile.id, username: profile.username, rank: profile.rank, avatar_url: profile.avatar_url,
+      });
+      if (presenceError) {
+        console.warn("Username changed, but online presence could not refresh.", presenceError);
+        toast("Username changed. Your online name will refresh after reconnecting.");
+      }
+    }
+    modal.close();
+    renderView();
+    toast("Username updated. Use it next time you sign in.");
+  });
+}
+
 function showModal(title, body, description = "") {
   const modal = $("#modal");
   modal.innerHTML = `<div class="modal-content"><div class="modal-header"><div><h2>${title}</h2><p>${description}</p></div><button class="modal-close" aria-label="Close">×</button></div>${body}</div>`;
@@ -673,7 +740,8 @@ function bindGlobalEvents() {
   });
   $("#profile-button").addEventListener("click", () => {
     const modal = showModal("Your profile", `<div class="profile-panel">${avatar(profile)}<div class="application-person"><strong>${escapeHTML(profile.username)}</strong><small>${rankLabel(profile.rank)}</small></div></div>
-      <div class="profile-actions"><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`);
+      <div class="profile-actions"><button class="secondary-button" id="change-username">Change username</button><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`);
+    $("#change-username", modal).addEventListener("click", () => { modal.close(); openUsernameForm(); });
     $("#change-avatar", modal).addEventListener("click", () => { modal.close(); $("#avatar-upload").click(); });
     $("#sign-out", modal).addEventListener("click", logout);
   });
