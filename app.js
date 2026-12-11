@@ -3,6 +3,8 @@ import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 
 const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
 const SHOP_CATEGORIES = ["All", "Tags", "Titles", "Name colors", "Name effects", "Extras"];
+const AUTH_ALIAS_DOMAIN = "example.com";
+const LEGACY_AUTH_ALIAS_DOMAIN = "users.chatplace.invalid";
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -49,10 +51,22 @@ let pendingLoad = false;
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
 
-function authEmailForUsername(username) {
+function authEmailForUsername(username, domain = AUTH_ALIAS_DOMAIN) {
   const normalized = username.trim().toLowerCase();
   const encoded = btoa(normalized).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
-  return `user-${encoded}@users.chatplace.invalid`;
+  return `user-${encoded}@${domain}`;
+}
+
+async function signInWithUsername(username, password) {
+  const result = await db.auth.signInWithPassword({
+    email: authEmailForUsername(username),
+    password,
+  });
+  if (result.error?.code !== "invalid_credentials") return result;
+  return db.auth.signInWithPassword({
+    email: authEmailForUsername(username, LEGACY_AUTH_ALIAS_DOMAIN),
+    password,
+  });
 }
 
 function toast(message) {
@@ -147,7 +161,7 @@ async function authenticate(event) {
         authMessage = "Your account is ready.";
       }
     } else {
-      const { error } = await db.auth.signInWithPassword({ email, password });
+      const { error } = await signInWithUsername(username, password);
       if (error) throw error;
     }
   } catch (error) {

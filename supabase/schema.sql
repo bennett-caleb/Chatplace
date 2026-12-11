@@ -190,7 +190,7 @@ begin
 
   expected_login := 'user-' ||
     rtrim(translate(encode(convert_to(lower(normalized_username), 'UTF8'), 'base64'), '+/', '-_'), '=') ||
-    '@users.chatplace.invalid';
+    '@example.com';
   select u.email into current_login
     from auth.users u where u.id = (select auth.uid());
   if lower(current_login) is distinct from lower(expected_login) then
