@@ -129,6 +129,43 @@ as $$
   select public.is_current_user_active() and public.current_rank_level() >= 4
 $$;
 
+create or replace function public.change_username(new_username text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  normalized_username text := btrim(new_username);
+  expected_login text;
+  current_login text;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  if char_length(normalized_username) not between 3 and 24
+    or normalized_username !~ '^[A-Za-z0-9_ ]+$'
+    or normalized_username ~ '  +' then
+    raise exception 'Use 3-24 letters, numbers, spaces, or underscores.';
+  end if;
+
+  expected_login := 'user-' ||
+    rtrim(translate(encode(convert_to(lower(normalized_username), 'UTF8'), 'base64'), '+/', '-_'), '=') ||
+    '@users.chatplace.invalid';
+  select u.email into current_login
+    from auth.users u where u.id = (select auth.uid());
+  if current_login is distinct from expected_login then
+    raise exception 'The sign-in username change was not completed.';
+  end if;
+
+  update public.profiles set username = normalized_username
+    where id = (select auth.uid()) and status = 'active';
+  if not found then
+    raise exception 'Could not update the profile username.';
+  end if;
+end
+$$;
+
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -445,6 +482,7 @@ grant insert (applicant_id, desired_rank, answer) on public.rank_applications to
 revoke all on function public.current_rank_level() from public, anon;
 revoke all on function public.is_current_user_active() from public, anon;
 revoke all on function public.can_review_applications() from public, anon;
+revoke all on function public.change_username(text) from public, anon;
 revoke all on function public.can_send_message() from public, anon;
 revoke all on function public.approve_rank_application(uuid) from public, anon;
 revoke all on function public.review_rank_application(uuid, text) from public, anon;
@@ -454,6 +492,7 @@ revoke all on function public.purchase_shop_item(text) from public, anon;
 grant execute on function public.current_rank_level() to authenticated;
 grant execute on function public.is_current_user_active() to authenticated;
 grant execute on function public.can_review_applications() to authenticated;
+grant execute on function public.change_username(text) to authenticated;
 grant execute on function public.can_send_message() to authenticated;
 grant execute on function public.approve_rank_application(uuid) to authenticated;
 grant execute on function public.review_rank_application(uuid, text) to authenticated;
