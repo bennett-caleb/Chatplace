@@ -1,7 +1,7 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 
-const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
+const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder", "Founder"];
 const SHOP_CATEGORIES = ["All", "Tags", "Titles", "Name colors", "Name effects", "Extras"];
 const AUTH_ALIAS_DOMAIN = "example.com";
 const LEGACY_AUTH_ALIAS_DOMAIN = "users.chatplace.invalid";
@@ -54,10 +54,25 @@ let authMode = "login";
 let authMessage = "";
 let authUsername = "";
 let messageSubscription;
+let hiSubscription;
+let dmSubscription;
 let presenceSubscription;
 let notificationSubscription;
 let notifications = [];
 let pendingLoad = false;
+let hiOverlayTimer;
+let replyTargetId = null;
+let chatMediaFile = null;
+let friendships = [];
+let fishingResult = null;
+let memoryGame = null;
+let dmPeer = null;
+let dmMediaFile = null;
+let lastHiAnnouncementId = null;
+let communityUpdateReady = false;
+let friendsFeatureReady = false;
+let messageExtensionsReady = false;
+let migrationNoticeShown = false;
 
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
@@ -67,6 +82,15 @@ function authEmailForUsername(username, domain = AUTH_ALIAS_DOMAIN) {
   const normalized = username.trim().toLowerCase();
   const encoded = btoa(normalized).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   return `user-${encoded}@${domain}`;
+}
+
+async function loadFriendships() {
+  const { data, error } = await db.from("friendships")
+    .select("id,requester_id,recipient_id,status,created_at")
+    .or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`)
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  friendships = data;
 }
 
 async function signInWithUsername(username, password) {
@@ -92,6 +116,16 @@ function toast(message) {
 function showError(error, fallback) {
   console.error(fallback, error);
   toast(error?.message || fallback);
+}
+
+async function signStorageImage(bucket, path) {
+  const { data, error } = await db.storage.from(bucket).createSignedUrl(path, 3600);
+  if (error) throw error;
+  return data.signedUrl;
+}
+
+function isMissingDatabaseFeature(error) {
+  return ["42P01", "42703", "PGRST204", "PGRST205"].includes(error?.code);
 }
 
 function avatar(user, extra = "") {
@@ -202,6 +236,17 @@ async function closeRealtime() {
     await db.removeChannel(messageSubscription);
     messageSubscription = null;
   }
+  if (hiSubscription) {
+    await db.removeChannel(hiSubscription);
+    hiSubscription = null;
+  }
+  if (dmSubscription) {
+    await db.removeChannel(dmSubscription);
+    dmSubscription = null;
+  }
+  if (dmPeer && $("#modal").open) $("#modal").close();
+  dmPeer = null;
+  dmMediaFile = null;
   if (presenceSubscription) {
     await db.removeChannel(presenceSubscription);
     presenceSubscription = null;
@@ -238,7 +283,7 @@ async function onSession(nextSession) {
       .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
       .eq("id", session.user.id).single();
     if (error) throw error;
-    profile = ownProfile;
+    profile = { ...ownProfile, chat_background: "default" };
     let accountActive = profile.status === "active";
     if (accountActive) {
       const { data, error: accessError } = await db.rpc("is_current_user_active");
@@ -262,6 +307,11 @@ async function onSession(nextSession) {
     await loadCommunity();
     await subscribePresence();
     await subscribeMessages();
+    if (communityUpdateReady) await subscribeHiAnnouncements();
+    else if (!migrationNoticeShown) {
+      migrationNoticeShown = true;
+      toast("Run supabase/community-update.sql to enable the newest community features.");
+    }
     try {
       await loadNotifications();
       await subscribeNotifications();
@@ -284,17 +334,34 @@ async function loadCommunity() {
     db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
     db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
     db.from("inventory").select("user_id,item_id,purchased_at").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
+    db.from("community_rules").select("id").eq("id", true).maybeSingle(),
+    db.from("friendships").select("id,requester_id,recipient_id,status,created_at").or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`).order("created_at", { ascending: false }),
   ]);
-  const failed = results.find((result) => result.error);
+  const failed = results.slice(0, 5).find((result) => result.error);
   if (failed) throw failed.error;
+  const rulesResult = results[5];
+  if (rulesResult.error && !isMissingDatabaseFeature(rulesResult.error)) throw rulesResult.error;
+  communityUpdateReady = !rulesResult.error;
+  const friendshipsResult = results[6];
+  if (friendshipsResult.error && !isMissingDatabaseFeature(friendshipsResult.error)) throw friendshipsResult.error;
+  friendsFeatureReady = communityUpdateReady && !friendshipsResult.error;
   [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
   memberInventories = [
     ...memberInventories.filter((item) => item.user_id !== profile.id),
     ...results[4].data,
   ];
   inventory = memberInventories.filter((item) => item.user_id === profile.id).map((item) => item.item_id);
+  friendships = friendshipsResult.data || [];
   inventoryLoadedUserIds.add(profile.id);
   profile = profiles.find((item) => item.id === session.user.id) || profile;
+  if (communityUpdateReady) {
+    const { data: preferences, error: preferencesError } = await db.from("profiles")
+      .select("chat_background").eq("id", profile.id).single();
+    if (preferencesError) throw preferencesError;
+    profile = { ...profile, ...preferences };
+    const ownIndex = profiles.findIndex((person) => person.id === profile.id);
+    if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...profile };
+  }
   if (!channels.some((channel) => channel.slug === currentChannel)) currentChannel = channels[0]?.slug || "general";
   renderSidebarChannels();
   updateWallet();
@@ -339,6 +406,11 @@ async function subscribeNotifications() {
       notifications = [payload.new, ...notifications].slice(0, 50);
       updateNotificationsBadge();
       toast(`New notification: ${payload.new.message}`);
+      if (payload.new.event_type === "friend_request") {
+        void loadFriendships()
+          .then(() => { if (activeView === "friends") renderView(); })
+          .catch((error) => showError(error, "Could not refresh friend requests."));
+      }
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Notifications could not connect in real time.");
@@ -367,11 +439,49 @@ async function openNotifications() {
   }
 }
 
+async function openCommunityRules() {
+  if (!communityUpdateReady) return toast("Run supabase/community-update.sql to enable editable community rules.");
+  const { data, error } = await db.from("community_rules").select("rules,updated_at").eq("id", true).single();
+  if (error) return showError(error, "Could not load community rules.");
+  const canEdit = canApprove();
+  const body = canEdit
+    ? `<form id="community-rules-form"><div class="form-field"><label for="community-rules-text">Community rules</label><textarea id="community-rules-text" maxlength="4000" rows="10" ${canEdit ? "" : "readonly"}>${escapeHTML(data.rules)}</textarea></div><div class="modal-footer"><span class="field-hint">Only Managers and above can edit these rules.</span><button class="primary-button" type="submit">Save rules</button></div></form>`
+    : `<div class="rules-copy">${escapeHTML(data.rules)}</div><p class="field-hint">Last updated ${escapeHTML(new Date(data.updated_at).toLocaleString())}.</p>`;
+  const modal = showModal("Community rules", body);
+  $("#community-rules-form", modal)?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const rules = $("#community-rules-text", modal).value.trim();
+    const { error: saveError } = await db.rpc("update_community_rules", { new_rules: rules });
+    if (saveError) return showError(saveError, "Could not save community rules.");
+    modal.close();
+    toast("Community rules updated.");
+  });
+}
+
+async function deleteChannel(slug) {
+  if (!window.confirm(`Delete #${slug} and its messages? This cannot be undone.`)) return;
+  const { error } = await db.rpc("delete_channel", { channel_slug: slug });
+  if (error) return showError(error, "Could not delete this channel.");
+  try {
+    if (currentChannel === slug) {
+      currentChannel = "general";
+      replyTargetId = null;
+      await subscribeMessages();
+    }
+    await loadCommunity();
+    showView("chat");
+    toast(`#${slug} was deleted.`);
+  } catch (refreshError) {
+    showError(refreshError, "Channel deleted, but the channel list could not refresh.");
+  }
+}
+
 function renderSidebarChannels() {
   $(".channel-list").innerHTML = channels.map((channel) =>
-    `<button class="channel ${channel.slug === currentChannel ? "active" : ""}" data-channel="${escapeHTML(channel.slug)}"><span>#</span> ${escapeHTML(channel.slug)}</button>`
+    `<div class="channel-row"><button class="channel ${channel.slug === currentChannel ? "active" : ""}" data-channel="${escapeHTML(channel.slug)}"><span>#</span> ${escapeHTML(channel.slug)}</button>${rankLevel(profile?.rank) >= rankLevel("Admin") && channel.slug !== "general" ? `<button class="channel-delete" data-delete-channel="${escapeHTML(channel.slug)}" aria-label="Delete ${escapeHTML(channel.slug)} channel" title="Delete channel">×</button>` : ""}</div>`
   ).join("");
   $$(".channel").forEach((button) => button.addEventListener("click", () => selectChannel(button.dataset.channel)));
+  $$("[data-delete-channel]").forEach((button) => button.addEventListener("click", () => deleteChannel(button.dataset.deleteChannel)));
 }
 
 function updateWallet() {
@@ -404,11 +514,17 @@ function showView(view) {
     applications: "Rank applications",
     shop: "The shop",
     staff: "Staff room",
+    friends: "Friends & messages",
   })[view] || "ChatPlace";
   $("#rightbar").classList.toggle("hidden", view !== "chat");
   if (view === "suggestions") void loadSuggestions();
   else if (view === "updates") void loadSiteUpdates();
   else if (view === "links") void loadCommunityLinks();
+  else if (view === "friends" && friendsFeatureReady) {
+    void loadFriendships()
+      .then(() => { if (activeView === "friends") renderView(); })
+      .catch((error) => showError(error, "Could not load your friends."));
+  }
   else if (view === "staff" && staffTab === "Logs") {
     void loadModerationActions()
       .then(() => { if (activeView === "staff") renderView(); })
@@ -452,6 +568,7 @@ function renderView() {
   else if (activeView === "applications") root.innerHTML = renderApplications();
   else if (activeView === "shop") root.innerHTML = renderShop();
   else if (activeView === "staff") root.innerHTML = renderStaffPage();
+  else if (activeView === "friends") root.innerHTML = renderFriends();
   if (activeView === "chat") renderRightbar();
   bindViewEvents();
 }
@@ -459,22 +576,23 @@ function renderView() {
 function renderChat() {
   const channelExists = channels.some((channel) => channel.slug === currentChannel);
   const query = $("#search-input").value.trim().toLowerCase();
+  const replyingTo = messages.find((message) => message.id === replyTargetId);
   const visibleMessages = messages.filter((message) => !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query));
   return `<section class="chat-layout">
     <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
-      <div class="chat-head-actions"><button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
+      <div class="chat-head-actions">${communityUpdateReady ? '<button data-chat-action="rules">Community rules</button>' : ""}<button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
     </div>
     <div class="message-area">
-      <div class="messages" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
+      <div class="messages chat-bg-${escapeHTML(profile.chat_background || "default")}" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
         ${visibleMessages.map(renderMessage).join("")}
         ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}
       </div>
       <button class="jump-to-latest hidden" id="jump-to-latest" type="button">↓ Jump to latest</button>
     </div>
-    <div class="composer-wrap"><form class="composer" id="message-form"><button type="button" class="attach-button" aria-label="Upload profile picture" title="Update profile picture" id="upload-avatar">＋</button>
+    <div class="composer-wrap">${replyTargetId ? `<div class="reply-composer"><span>Replying to <strong>${escapeHTML(replyingTo?.author.username || "message")}</strong> · ${escapeHTML(replyingTo?.content || "Original message unavailable")}</span><button type="button" id="cancel-reply" aria-label="Cancel reply">×</button></div>` : ""}<form class="composer" id="message-form">${messageExtensionsReady ? '<button type="button" class="attach-button" aria-label="Attach image or GIF" title="Attach image or GIF" id="attach-chat-image">＋</button>' : ""}
       <textarea id="message-input" rows="1" maxlength="1000" placeholder="Message #${escapeHTML(currentChannel)}" aria-label="Write a message" ${!channelExists ? "disabled" : ""}></textarea>
       <button type="button" class="emoji-button" aria-label="Add a smile" id="emoji-button">☺</button><button class="send-button" aria-label="Send message" type="submit">↑</button>
-    </form><div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn chatpoints ✦</span></div></div>
+    </form>${chatMediaFile ? `<div class="attachment-preview">📎 ${escapeHTML(chatMediaFile.name)} <button type="button" id="remove-chat-image" aria-label="Remove attachment">×</button></div>` : ""}<div class="composer-hint"><span><b>Enter</b> to send · <b>/help</b> for commands</span><span>Messages earn chatpoints ✦</span></div></div>
   </section>`;
 }
 
@@ -497,16 +615,44 @@ function renderMessage(message) {
   const deleteButton = canDelete
     ? `<button class="message-delete" data-delete-message="${message.id}" aria-label="Delete message" title="Delete message">Delete</button>`
     : "";
-  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><button class="message-author ${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" data-profile-id="${escapeHTML(user.id)}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</button>${titleItem ? `<span class="shop-title">${escapeHTML(titleItem.name)}</span>` : ""}${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}</div><div class="message-text">${formatted}</div></div></article>`;
+  const replyPreview = message.reply_to
+    ? `<div class="message-reply-preview">↪ ${escapeHTML(message.reply_to.profiles?.username || "Member")}: ${escapeHTML(message.reply_to.content || "Original message unavailable")}</div>`
+    : "";
+  const image = message.image_url
+    ? message.image_url.startsWith("https://")
+      ? `<a href="${escapeHTML(message.image_url)}" target="_blank" rel="noopener noreferrer"><img class="message-image" src="${escapeHTML(message.image_url)}" alt="Shared image" loading="lazy" /></a>`
+      : ""
+    : "";
+  return `<article class="message" id="message-${message.id}">${avatar(user)}<div class="message-main"><div class="message-meta"><button class="message-author ${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" data-profile-id="${escapeHTML(user.id)}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</button>${titleItem ? `<span class="shop-title">${escapeHTML(titleItem.name)}</span>` : ""}${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}${messageExtensionsReady ? `<button class="message-reply" data-reply-message="${message.id}" aria-label="Reply to message">Reply</button>` : ""}</div>${replyPreview}<div class="message-text">${formatted}</div>${image}</div></article>`;
 }
 
 async function loadMessages() {
-  const { data, error } = await db.from("messages")
-    .select("id,channel,author_id,content,created_at,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
+  let result = await db.from("messages")
+    .select("id,channel,author_id,content,created_at,reply_to_id,image_url,reply_to:messages!messages_reply_to_id_fkey(id,content,profiles!messages_author_id_fkey(username)),profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
     .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
+  if (result.error && isMissingDatabaseFeature(result.error)) {
+    messageExtensionsReady = false;
+    result = await db.from("messages")
+      .select("id,channel,author_id,content,created_at,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
+      .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
+  } else {
+    messageExtensionsReady = !result.error;
+  }
+  const { data, error } = result;
   if (error) throw error;
   await loadInventoryForUsers(data.map((row) => row.author_id));
-  messages = data.reverse().map((row) => ({ ...row, author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" } }));
+  let imageSignError;
+  const withSignedImages = await Promise.all(data.reverse().map(async (row) => {
+    if (!row.image_url || row.image_url.startsWith("https://")) return row;
+    try {
+      return { ...row, image_url: await signStorageImage("chat-media", row.image_url) };
+    } catch (error) {
+      imageSignError ||= error;
+      return { ...row, image_url: null };
+    }
+  }));
+  if (imageSignError) showError(imageSignError, "Some chat images could not be loaded.");
+  messages = withSignedImages.map((row) => ({ ...row, author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" } }));
 }
 
 async function loadInventoryForUsers(userIds) {
@@ -526,9 +672,20 @@ function appendMessage(row) {
   const knownAuthor = row.profiles || profiles.find((person) => person.id === row.author_id);
   const author = knownAuthor
     || { id: row.author_id, username: "Member", rank: "Member" };
-  messages = [...messages, { ...row, author }]
+  const replyTarget = row.reply_to_id ? messages.find((message) => message.id === row.reply_to_id) : null;
+  messages = [...messages, { ...row, reply_to: row.reply_to || (replyTarget ? { content: replyTarget.content, profiles: { username: replyTarget.author.username } } : null), author }]
     .sort((left, right) => new Date(left.created_at) - new Date(right.created_at))
     .slice(-100);
+  if (row.image_url && !row.image_url.startsWith("https://")) {
+    void signStorageImage("chat-media", row.image_url)
+      .then((signedUrl) => {
+        const message = messages.find((entry) => entry.id === row.id);
+        if (!message) return;
+        message.image_url = signedUrl;
+        if (activeView === "chat") renderChatPreservingPosition();
+      })
+      .catch((error) => showError(error, "Could not load this chat image."));
+  }
   if (!knownAuthor && !profileLookupIds.has(row.author_id)) {
     profileLookupIds.add(row.author_id);
     void db.from("profiles")
@@ -574,7 +731,13 @@ function renderChatPreservingPosition() {
   if (!messageList || activeView !== "chat") return renderView();
   const previousScrollTop = messageList.scrollTop;
   const wasNearBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+  const input = $("#message-input");
+  const draft = input?.value || "";
+  const hadInputFocus = document.activeElement === input;
   renderView();
+  const currentInput = $("#message-input");
+  if (currentInput) currentInput.value = draft;
+  if (hadInputFocus) currentInput?.focus();
   if (wasNearBottom) scrollToLatest(false);
   else {
     $("#messages-list").scrollTop = previousScrollTop;
@@ -600,7 +763,7 @@ async function subscribeMessages() {
         const currentInput = $("#message-input");
         currentInput.value = draft;
         if (hadFocus) currentInput.focus();
-        if (payload.new.author_id === profile.id || wasNearBottom) scrollToLatest(false);
+        if (wasNearBottom) scrollToLatest(false);
         else {
           $("#messages-list").scrollTop = previousScrollTop;
           updateJumpButton();
@@ -649,6 +812,30 @@ async function subscribeMessages() {
   } catch (error) {
     showError(error, "Could not load chat messages.");
   }
+}
+
+function showHiAnnouncement(announcement, preview = false) {
+  if (!preview && announcement.id === lastHiAnnouncementId) return;
+  if (!preview) lastHiAnnouncementId = announcement.id;
+  const overlay = document.createElement("div");
+  overlay.className = `hi-announcement rank-${rankClass(announcement.rank)}`;
+  overlay.innerHTML = `<div class="hi-card"><span class="hi-rank">${escapeHTML(announcement.rank)}</span><strong>HI!</strong><span class="hi-byline">${escapeHTML(announcement.username)} says hello to everyone</span></div>`;
+  overlay.setAttribute("role", "status");
+  overlay.setAttribute("aria-live", "assertive");
+  document.body.append(overlay);
+  window.clearTimeout(hiOverlayTimer);
+  hiOverlayTimer = window.setTimeout(() => overlay.remove(), preview ? 2800 : 5000);
+}
+
+async function subscribeHiAnnouncements() {
+  if (hiSubscription) await db.removeChannel(hiSubscription);
+  hiSubscription = db.channel("chatplace-hi")
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "hi_announcements" }, (payload) => {
+      showHiAnnouncement(payload.new);
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("The live /hi connection could not be established.");
+    });
 }
 
 async function subscribePresence() {
@@ -707,7 +894,7 @@ function renderLeaderboard() {
 function renderApplications() {
   const ownApplication = applications.some((application) => application.applicant_id === profile.id && application.status === "Pending");
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Grow with us</div><h1 class="page-title">Rank applications</h1><p class="page-description">Want to help make this community even better? Tell us what you'd bring to the team.</p></div><button class="primary-button" data-action="apply" ${ownApplication ? "disabled" : ""}>${ownApplication ? "Application pending" : "＋ Apply for a rank"}</button></div>
-    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>Homie · Right Hand Man · GF · VIP · Moderator · Manager · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
+    <div class="application-intro"><div class="application-tip"><strong>How rank applications work</strong>Share what motivates you, what you'd contribute, and how you see yourself helping the community. Manager rank and above review applications.</div><div class="application-tip"><strong>Ranks to grow into</strong>Homie · Right Hand Man · GF · VIP · Moderator · Manager · Admin · Co-Founder<br>Rank changes only happen after an approved application.</div></div>
     <div class="application-list">${applications.length ? applications.map(renderApplication).join("") : '<div class="empty-state">No applications yet. Ready to take the first step?</div>'}</div></section>`;
 }
 
@@ -844,11 +1031,13 @@ function renderTycoon() {
   const bossCooldown = bossReadyAt && bossReadyAt > new Date()
     ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
     : "Ready to fight";
+  const maxUpgradeLevel = communityUpdateReady ? 70 : 20;
+  const bossTierCount = communityUpdateReady ? 50 : 40;
   const upgrades = [
-    { key: "income", level: tycoonStatus.upgrade_level, cost: tycoonStatus.upgrade_cost, max: 20, icon: "🏪", title: "Business income", text: `Earn ${tycoonStatus.income_per_second} coins per second. Next level increases income by 1 coin each second.`, action: "upgrade" },
-    { key: "damage", level: tycoonStatus.damage_level, cost: tycoonStatus.damage_upgrade_cost, max: 20, icon: "⚔️", title: "Boss damage", text: `Deal ${tycoonStatus.damage} damage per fight. Each upgrade improves your chance to defeat a boss.`, action: "damage" },
-    { key: "luck", level: tycoonStatus.luck_level, cost: tycoonStatus.luck_upgrade_cost, max: 20, icon: "🍀", title: "Lucky charm", text: `Add ${tycoonStatus.luck_bonus}% to your boss win chance.`, action: "luck" },
-    { key: "reward", level: tycoonStatus.reward_level, cost: tycoonStatus.reward_upgrade_cost, max: 20, icon: "💰", title: "Bounty boost", text: `Increase boss coin rewards by ${tycoonStatus.reward_bonus}%.`, action: "reward" },
+    { key: "income", level: tycoonStatus.upgrade_level, cost: tycoonStatus.upgrade_cost, max: maxUpgradeLevel, icon: "🏪", title: "Business income", text: `Earn ${tycoonStatus.income_per_second} coins per second. Next level increases income by 1 coin each second.`, action: "upgrade" },
+    { key: "damage", level: tycoonStatus.damage_level, cost: tycoonStatus.damage_upgrade_cost, max: maxUpgradeLevel, icon: "⚔️", title: "Boss damage", text: `Deal ${tycoonStatus.damage} damage per fight. Each upgrade improves your chance to defeat a boss.`, action: "damage" },
+    { key: "luck", level: tycoonStatus.luck_level, cost: tycoonStatus.luck_upgrade_cost, max: maxUpgradeLevel, icon: "🍀", title: "Lucky charm", text: `Add ${tycoonStatus.luck_bonus}% to your boss win chance.`, action: "luck" },
+    { key: "reward", level: tycoonStatus.reward_level, cost: tycoonStatus.reward_upgrade_cost, max: maxUpgradeLevel, icon: "💰", title: "Bounty boost", text: `Increase boss coin rewards by ${tycoonStatus.reward_bonus}%.`, action: "reward" },
   ];
   const businesses = tycoonStatus.businesses || [];
   const businessCatalog = businesses.length
@@ -856,13 +1045,13 @@ function renderTycoon() {
     : '<div class="empty-state">Run community-interactions.sql to unlock the 50 businesses.</div>';
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Earn coins every second, level up, upgrade your damage, and challenge bosses.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
     <article class="tycoon-level-card"><div><span class="level-pill">LEVEL ${tycoonStatus.level}</span><span class="title-pill">${escapeHTML(tycoonStatus.title)}</span><strong class="tycoon-xp-label">${tycoonStatus.level >= 100 ? "Max level" : `${tycoonStatus.experience} / ${xpToNext} XP`}</strong></div><div class="xp-track"><span style="width:${xpProgress}%"></span></div></article>
-    <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · 40 tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades</button></div>
-    ${tycoonTab === "bosses" ? `<div class="boss-overview"><div><span class="page-eyebrow">CURRENT CHALLENGE</span><strong>Tier ${tycoonStatus.boss_level} of 40</strong><small>${tycoonStatus.boss_wins} victories · next tier every 3 victories</small></div><div class="boss-tier-track">${Array.from({ length: 40 }, (_, index) => `<span class="${index + 1 < tycoonStatus.boss_level ? "cleared" : index + 1 === tycoonStatus.boss_level ? "current" : ""}" title="Tier ${index + 1}"></span>`).join("")}</div></div>
+    <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · ${bossTierCount} tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades · ${maxUpgradeLevel * 4} levels</button></div>
+    ${tycoonTab === "bosses" ? `<div class="boss-overview"><div><span class="page-eyebrow">CURRENT CHALLENGE</span><strong>Tier ${tycoonStatus.boss_level} of ${bossTierCount}</strong><small>${tycoonStatus.boss_wins} victories · next tier every 3 victories</small></div><div class="boss-tier-track">${Array.from({ length: bossTierCount }, (_, index) => `<span class="${index + 1 < tycoonStatus.boss_level ? "cleared" : index + 1 === tycoonStatus.boss_level ? "current" : ""}" title="Tier ${index + 1}"></span>`).join("")}</div></div>
       <div class="tycoon-grid boss-grid">
         <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to 5 hours.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
-        <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS TIER ${tycoonStatus.boss_level} / 40</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss health: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins · ${tycoonStatus.boss_level >= 40 ? "Final tier reached!" : `${40 - tycoonStatus.boss_level} tiers remain`}</small></article>
+        <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS TIER ${tycoonStatus.boss_level} / ${bossTierCount}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss health: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins · ${tycoonStatus.boss_level >= bossTierCount ? "Final tier reached!" : `${bossTierCount - tycoonStatus.boss_level} tiers remain`}</small></article>
       </div>
-      <div class="application-tip tycoon-tip"><strong>Boss path</strong>Defeat bosses to earn coins and XP. Every three victories unlocks the next tier, up to 40. Prepare with upgrades before each fight.</div>
+      <div class="application-tip tycoon-tip"><strong>Boss path</strong>Defeat bosses to earn coins and XP. Every three victories unlocks the next tier, up to ${bossTierCount}. Prepare with upgrades before each fight.</div>
     ` : `<div class="tycoon-grid upgrade-grid">${upgrades.map((upgrade) => `<article class="tycoon-card upgrade-card"><div class="tycoon-art">${upgrade.icon}</div><div class="page-eyebrow">LEVEL ${upgrade.level} / ${upgrade.max}</div><h2>${upgrade.title}</h2><p>${upgrade.text}</p><button class="secondary-button" data-tycoon-action="${upgrade.action}" ${upgrade.level >= upgrade.max || profile.coins < upgrade.cost ? "disabled" : ""}>${upgrade.level >= upgrade.max ? "Max level" : `Upgrade · ● ${upgrade.cost.toLocaleString()}`}</button></article>`).join("")}</div>
       <section class="business-catalog"><div class="page-heading-row"><div><div class="page-eyebrow">BUILD YOUR EMPIRE</div><h2>50 Money Makers</h2><p class="page-description">Buy businesses with coins. Each one adds passive coins per second.</p></div></div>${businessCatalog}</section>
       <section class="mining-coming-soon"><div class="mining-icon">⛏</div><div><span class="page-eyebrow">COMING SOON</span><h2>Mining</h2><p>Dig for rare finds, discover new materials, and power up your Tycoon empire.</p></div><span class="coming-soon-pill">IN DEVELOPMENT</span></section>
@@ -872,12 +1061,210 @@ function renderTycoon() {
 }
 
 function renderGames() {
+  if (activeGame === "fishing") return renderFishingGame();
+  if (activeGame === "memory") return renderMemoryGame();
   if (activeGame !== "solitaire") {
     return `<section class="page-wrap"><div class="page-eyebrow">Take a break</div><h1 class="page-title">Games</h1><p class="page-description">Play a quick game while you hang out in ChatPlace.</p>
-      <div class="game-catalog"><button class="game-tile" data-game="solitaire"><span class="game-tile-art">🂡</span><strong>Solitaire</strong><small>Classic Klondike · draw one</small><span class="primary-button">Play now</span></button><article class="game-tile game-coming"><span class="game-tile-art">🎲</span><strong>More games</strong><small>More community games are on the way.</small><span class="coming-soon-pill">COMING SOON</span></article></div></section>`;
+      <div class="game-catalog"><button class="game-tile" data-game="solitaire"><span class="game-tile-art">🂡</span><strong>Solitaire</strong><small>Classic Klondike · draw one</small><span class="primary-button">Play now</span></button><button class="game-tile" data-game="fishing" ${communityUpdateReady ? "" : "disabled"}><span class="game-tile-art">🎣</span><strong>Fishing</strong><small>${communityUpdateReady ? "Cast a line and earn coins" : "Run the community update migration to unlock"}</small><span class="primary-button">${communityUpdateReady ? "Go fishing" : "Coming soon"}</span></button><button class="game-tile" data-game="memory"><span class="game-tile-art">🧠</span><strong>Memory Match</strong><small>Find all six matching pairs</small><span class="primary-button">Play now</span></button></div></section>`;
   }
   if (!solitaireGame?.started) startSolitaire();
   return renderSolitaire();
+}
+
+function renderFriends() {
+  if (!friendsFeatureReady) {
+    return `<section class="page-wrap"><div class="page-eyebrow">Your community</div><h1 class="page-title">Friends & messages</h1><p class="page-description">Run supabase/community-update.sql to enable friends and private messages.</p></section>`;
+  }
+  const incoming = friendships.filter((friendship) => friendship.status === "pending" && friendship.recipient_id === profile.id);
+  const outgoing = friendships.filter((friendship) => friendship.status === "pending" && friendship.requester_id === profile.id);
+  const accepted = friendships.filter((friendship) => friendship.status === "accepted");
+  const memberFor = (friendship) => profiles.find((person) => person.id === (friendship.requester_id === profile.id ? friendship.recipient_id : friendship.requester_id));
+  const memberCard = (friendship, kind) => {
+    const person = kind === "incoming"
+      ? profiles.find((member) => member.id === friendship.requester_id)
+      : memberFor(friendship);
+    if (!person) return "";
+    const actions = kind === "incoming"
+      ? `<button class="primary-button" data-friend-action="accept" data-request="${friendship.id}">Accept</button><button class="secondary-button" data-friend-action="decline" data-request="${friendship.id}">Decline</button>`
+      : kind === "outgoing"
+        ? `<span class="friend-pending">Request sent</span>`
+        : `<button class="secondary-button" data-open-dm="${person.id}">Message</button><button class="secondary-button" data-friend-action="remove" data-user="${person.id}">Remove</button>`;
+    return `<article class="friend-card">${avatar(person)}<div class="friend-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)}</small></div><div class="friend-actions">${actions}</div></article>`;
+  };
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Your community</div><h1 class="page-title">Friends & messages</h1><p class="page-description">Manage friend requests and open a private conversation.</p></div></div>
+    ${incoming.length ? `<h2 class="section-title">Friend requests · ${incoming.length}</h2><div class="friend-list">${incoming.map((item) => memberCard(item, "incoming")).join("")}</div>` : ""}
+    <h2 class="section-title">Your friends · ${accepted.length}</h2><div class="friend-list">${accepted.length ? accepted.map((item) => memberCard(item, "accepted")).join("") : '<div class="empty-state">No friends yet. Click a name in chat to send a request.</div>'}</div>
+    ${outgoing.length ? `<h2 class="section-title">Sent requests</h2><div class="friend-list">${outgoing.map((item) => memberCard(item, "outgoing")).join("")}</div>` : ""}</section>`;
+}
+
+async function handleFriendAction(action, userId, requestId) {
+  const rpcName = action === "send" ? "send_friend_request"
+    : action === "accept" || action === "decline" ? "respond_friend_request"
+      : "remove_friend";
+  const args = action === "send" || action === "remove"
+    ? { target_id: userId }
+    : { request_id: Number(requestId), accept_request: action === "accept" };
+  const { error } = await db.rpc(rpcName, args);
+  if (error) return showError(error, "Could not update your friends list.");
+  try {
+    await loadCommunity();
+    if ($("#modal").open && userId) {
+      $("#modal").close();
+      await openMemberProfile(userId);
+    } else renderView();
+    toast(action === "send" ? "Friend request sent." : action === "accept" ? "Friend request accepted." : "Friends list updated.");
+  } catch (refreshError) {
+    showError(refreshError, "Your friends list changed, but could not refresh.");
+  }
+}
+
+async function openDirectMessage(userId) {
+  if (!communityUpdateReady) return toast("Run supabase/community-update.sql to enable private messages.");
+  const peer = profiles.find((person) => person.id === userId);
+  if (!peer || peer.status !== "active") return toast("That member is not available.");
+  dmPeer = peer;
+  const modal = $("#modal");
+  if (dmSubscription) {
+    await db.removeChannel(dmSubscription);
+    dmSubscription = null;
+  }
+  const renderMessages = async () => {
+    const previousInput = $("#dm-input", modal);
+    const draft = previousInput?.value || "";
+    const hadInputFocus = document.activeElement === previousInput;
+    const { data, error } = await db.from("direct_messages")
+      .select("id,sender_id,recipient_id,content,image_url,created_at")
+      .or(`and(sender_id.eq.${profile.id},recipient_id.eq.${peer.id}),and(sender_id.eq.${peer.id},recipient_id.eq.${profile.id})`)
+      .order("created_at", { ascending: false }).limit(50);
+    if (error) return showError(error, "Could not load this conversation.");
+    let imageSignError;
+    const conversation = await Promise.all(data.reverse().map(async (message) => {
+      if (!message.image_url) return message;
+      try {
+        return { ...message, image_url: await signStorageImage("dm-media", message.image_url) };
+      } catch (error) {
+        imageSignError ||= error;
+        return { ...message, image_url: null };
+      }
+    }));
+    if (imageSignError) showError(imageSignError, "Some private images could not be loaded.");
+    modal.innerHTML = `<div class="modal-content dm-modal"><div class="modal-header"><div><h2>Message ${escapeHTML(peer.username)}</h2><p>Only you and ${escapeHTML(peer.username)} can read this conversation.</p></div><button class="modal-close" aria-label="Close">×</button></div>
+      <div class="dm-thread">${conversation.map((message) => `<article class="dm-message ${message.sender_id === profile.id ? "mine" : ""}"><strong>${message.sender_id === profile.id ? "You" : escapeHTML(peer.username)}</strong><p>${escapeHTML(message.content)}</p>${message.image_url ? `<img class="message-image" src="${escapeHTML(message.image_url)}" alt="Shared image" loading="lazy" />` : ""}<time>${escapeHTML(new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</time></article>`).join("") || '<div class="empty-state">Start a private conversation.</div>'}</div>
+      <form class="dm-composer" id="dm-form"><textarea id="dm-input" maxlength="1000" placeholder="Write a private message…" aria-label="Private message"></textarea><label class="secondary-button dm-attach">＋ Image/GIF<input id="dm-image" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden /></label><button class="primary-button" type="submit">Send</button></form></div>`;
+    if (!modal.open) modal.showModal();
+    $(".modal-close", modal).addEventListener("click", () => modal.close());
+    $("#dm-image", modal).addEventListener("change", (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type) || file.size > 5 * 1024 * 1024) {
+        event.target.value = "";
+        toast("Choose a JPG, PNG, WebP, or GIF smaller than 5 MB.");
+        return;
+      }
+      dmMediaFile = file;
+      toast(`Attachment ready: ${file.name}`);
+    });
+    $("#dm-form", modal).addEventListener("submit", (event) => {
+      event.preventDefault();
+      void sendDirectMessage();
+    });
+    $("#dm-input", modal).value = draft;
+    if (hadInputFocus) $("#dm-input", modal).focus();
+    $(".dm-thread", modal).scrollTop = $(".dm-thread", modal).scrollHeight;
+  };
+  try {
+    await renderMessages();
+  } catch (error) {
+    showError(error, "Could not open this private conversation.");
+    return;
+  }
+  dmSubscription = db.channel(`direct-messages:${profile.id}:${peer.id}`)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${peer.id}` }, () => { if (dmPeer?.id === peer.id) void renderMessages().catch((error) => showError(error, "Could not refresh private messages.")); })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "direct_messages", filter: `sender_id=eq.${profile.id}` }, () => { if (dmPeer?.id === peer.id) void renderMessages().catch((error) => showError(error, "Could not refresh private messages.")); })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") toast("Private messages could not connect in real time.");
+    });
+  modal.onclose = () => {
+    if (dmSubscription) void db.removeChannel(dmSubscription);
+    dmSubscription = null;
+    dmPeer = null;
+    dmMediaFile = null;
+  };
+}
+
+async function sendDirectMessage() {
+  if (!dmPeer) return;
+  const content = $("#dm-input").value.trim();
+  if (!content && !dmMediaFile) return;
+  let imageUrl = null;
+  let uploadedPath = null;
+  if (dmMediaFile) {
+    const extension = dmMediaFile.type.split("/")[1].replace("jpeg", "jpg");
+    uploadedPath = `${profile.id}/${dmPeer.id}/${crypto.randomUUID()}.${extension}`;
+    const { error } = await db.storage.from("dm-media").upload(uploadedPath, dmMediaFile, { contentType: dmMediaFile.type, cacheControl: "3600" });
+    if (error) return showError(error, "Could not upload this attachment.");
+    imageUrl = uploadedPath;
+  }
+  const peerId = dmPeer.id;
+  const { error } = await db.rpc("send_direct_message", { target_id: peerId, message_text: content, attachment_url: imageUrl });
+  if (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await db.storage.from("dm-media").remove([uploadedPath]);
+      if (cleanupError) console.warn("Unsent direct-message attachment cleanup failed.", cleanupError);
+    }
+    return showError(error, "Could not send this private message.");
+  }
+  dmMediaFile = null;
+  if (dmPeer?.id === peerId) {
+    const input = $("#dm-input");
+    if (input) input.value = "";
+    await openDirectMessage(peerId);
+  }
+}
+
+async function catchFish() {
+  if (!communityUpdateReady) return toast("Run supabase/community-update.sql to enable Fishing.");
+  const button = $("[data-fish-cast]");
+  if (button) button.disabled = true;
+  const { data, error } = await db.rpc("fish_for_coins");
+  if (error) {
+    if (button) button.disabled = false;
+    return showError(error, "Could not cast your fishing line.");
+  }
+  fishingResult = data;
+  try {
+    await refreshOwnProfile();
+    renderView();
+  } catch (refreshError) {
+    showError(refreshError, "Fish caught, but the balance could not refresh.");
+  }
+}
+
+function renderFishingGame() {
+  return `<section class="page-wrap game-page"><div class="page-heading-row"><div><div class="page-eyebrow">Games · by the water</div><h1 class="page-title">Fishing</h1><p class="page-description">Cast your line, see what you catch, and earn coins. Catches are awarded securely by the server.</p></div><button class="secondary-button" data-game="catalog">← All games</button></div>
+    <div class="fishing-scene"><div class="fishing-sun">☀</div><div class="fishing-water">〰 〰 〰 〰 〰 〰 〰</div><div class="fishing-rod">🎣</div></div>
+    ${fishingResult ? `<div class="fish-result"><span>🐟</span><strong>You caught a ${escapeHTML(fishingResult.fish)}!</strong><small>+${fishingResult.coins} coins · +${fishingResult.coins} XP</small></div>` : ""}
+    <button class="primary-button fish-button" data-fish-cast>Cast your line · 🎣</button><p class="game-note">There’s a 10-second wait between casts. Rarer fish are worth more!</p></section>`;
+}
+
+function renderMemoryGame() {
+  if (!memoryGame) {
+    const icons = ["🦋", "🐠", "🌙", "🌸", "⭐", "🍀"];
+    const cards = [...icons, ...icons].map((icon, index) => ({ icon, id: index, flipped: false }));
+    for (let index = cards.length - 1; index > 0; index--) {
+      const swap = Math.floor(Math.random() * (index + 1));
+      [cards[index], cards[swap]] = [cards[swap], cards[index]];
+    }
+    memoryGame = { cards, moves: 0, lock: false };
+  }
+  return `<section class="page-wrap game-page"><div class="page-heading-row"><div><div class="page-eyebrow">Games · memory match</div><h1 class="page-title">Memory Match</h1><p class="page-description">Find every matching pair in as few moves as you can. Moves: ${memoryGame.moves}</p></div><div class="solitaire-actions"><button class="secondary-button" data-memory-restart>New game</button><button class="secondary-button" data-game="catalog">All games</button></div></div>
+    ${memoryGame.cards.every((card) => card.matched) ? '<div class="application-tip"><strong>All matched!</strong> You finished in ' + memoryGame.moves + ' moves.</div>' : ""}
+    <div class="memory-grid">${memoryGame.cards.map((card, index) => `<button class="memory-card ${card.flipped ? "flipped" : ""} ${card.matched ? "matched" : ""}" data-memory-card="${index}" aria-label="${card.flipped ? card.icon : "Hidden card"}">${card.flipped || card.matched ? card.icon : "✦"}</button>`).join("")}</div></section>`;
+}
+
+function startNewMemoryGame() {
+  memoryGame = null;
+  renderView();
 }
 
 function renderSolitaireCard(card, source, index, selected = false, pileIndex = "") {
@@ -1156,6 +1543,8 @@ function renderStaff() {
   if (staffTab === "Commands") return `<div class="command-list">
     <div class="command-row"><code>/help</code><span>Show commands available to your rank.</span><small>Everyone</small></div>
     <div class="command-row"><code>/me &lt;action&gt;</code><span>Share an action in the chat.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/hi</code><span>Show a giant rank-styled greeting to everyone. Once every 24 hours.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/hi preview</code><span>Preview your greeting without using the cooldown.</span><small>Everyone</small></div>
     <div class="command-row"><code>/rankapp</code><span>Open the rank application form.</span><small>Everyone</small></div>
     <div class="command-row"><code>/warn name reason</code><span>Record a warning.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/mute name 30m reason</code><span>Mute for 1 minute to 7 days; use m, h, or d.</span><small>Moderator+</small></div>
@@ -1185,7 +1574,7 @@ function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div>
     <div class="staff-warning"><strong>Staff note:</strong> Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
-    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
 }
 
@@ -1198,7 +1587,6 @@ function bindViewEvents() {
       $("#message-form").requestSubmit();
     }
   });
-  $("#upload-avatar")?.addEventListener("click", () => $("#avatar-upload").click());
   $("#emoji-button")?.addEventListener("click", () => {
     const input = $("#message-input");
     input.value += " 🙂";
@@ -1213,6 +1601,8 @@ function bindViewEvents() {
       } catch (error) {
         showError(error, `Share this link: ${window.location.href}`);
       }
+    } else if (button.dataset.chatAction === "rules") {
+      await openCommunityRules();
     } else toast(`${presenceUsers.length} members are online.`);
   }));
   $$("[data-action='apply']").forEach((button) => button.addEventListener("click", openApplicationForm));
@@ -1223,7 +1613,18 @@ function bindViewEvents() {
   $$("[data-leader-metric]").forEach((button) => button.addEventListener("click", () => { leaderboardMetric = button.dataset.leaderMetric; renderView(); }));
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
-  $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
+  $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.tycoonAction === "fish") void catchFish();
+    else void runTycoonAction(button.dataset.tycoonAction);
+  }));
+  $("#attach-chat-image")?.addEventListener("click", () => $("#chat-media-upload").click());
+  $("#remove-chat-image")?.addEventListener("click", () => { chatMediaFile = null; renderView(); });
+  $("#cancel-reply")?.addEventListener("click", () => { replyTargetId = null; renderView(); $("#message-input")?.focus(); });
+  $$("[data-reply-message]").forEach((button) => button.addEventListener("click", () => {
+    replyTargetId = Number(button.dataset.replyMessage);
+    renderView();
+    $("#message-input")?.focus();
+  }));
   $$("[data-business-buy]").forEach((button) => button.addEventListener("click", () => buyTycoonBusiness(button.dataset.businessBuy)));
   $$("[data-tycoon-tab]").forEach((button) => button.addEventListener("click", () => {
     tycoonTab = button.dataset.tycoonTab;
@@ -1234,11 +1635,40 @@ function bindViewEvents() {
       if (!solitaireGame || !solitaireGame.started) startSolitaire();
       activeGame = button.dataset.game;
       renderView();
+    } else if (button.dataset.game === "fishing" || button.dataset.game === "memory") {
+      activeGame = button.dataset.game;
+      if (activeGame === "memory") memoryGame = null;
+      renderView();
     } else {
       activeGame = null;
       renderView();
     }
   }));
+  $$("[data-fish-cast]").forEach((button) => button.addEventListener("click", () => void catchFish()));
+  $$("[data-memory-card]").forEach((button) => button.addEventListener("click", () => {
+    const card = memoryGame?.cards[Number(button.dataset.memoryCard)];
+    if (!card || card.flipped || card.matched || memoryGame.lock) return;
+    card.flipped = true;
+    const flipped = memoryGame.cards.filter((entry) => entry.flipped);
+    if (flipped.length === 2) {
+      memoryGame.moves++;
+      if (flipped[0].icon !== flipped[1].icon) {
+        memoryGame.lock = true;
+        const activeMemoryGame = memoryGame;
+        renderView();
+        window.setTimeout(() => {
+          if (memoryGame !== activeMemoryGame) return;
+          activeMemoryGame.cards.filter((entry) => entry.flipped && !entry.matched).forEach((entry) => { entry.flipped = false; });
+          activeMemoryGame.lock = false;
+          renderView();
+        }, 750);
+        return;
+      }
+      flipped.forEach((entry) => { entry.matched = true; entry.flipped = false; });
+    }
+    renderView();
+  }));
+  $$("[data-memory-restart]").forEach((button) => button.addEventListener("click", startNewMemoryGame));
   $$("[data-solitaire-action]").forEach((button) => button.addEventListener("click", () => playSolitaireAction(button.dataset.solitaireAction, button.dataset.pile)));
   $$("[data-solitaire-card]").forEach((button) => button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1248,6 +1678,9 @@ function bindViewEvents() {
     if (solitaireSelection && moveSolitaireSelection(target.dataset.solitaireTarget, Number(target.dataset.pile))) renderView();
   }));
   $$("[data-profile-id]").forEach((button) => button.addEventListener("click", () => openMemberProfile(button.dataset.profileId)));
+  $$("[data-friend-action]").forEach((button) => button.addEventListener("click", () => handleFriendAction(button.dataset.friendAction, button.dataset.user, button.dataset.request)));
+  $$("[data-open-dm]").forEach((button) => button.addEventListener("click", () => openDirectMessage(button.dataset.openDm)));
+  $$("[data-manage-rules]").forEach((button) => button.addEventListener("click", openCommunityRules));
   $("#messages-list")?.addEventListener("scroll", updateJumpButton);
   $("#jump-to-latest")?.addEventListener("click", () => scrollToLatest());
   $$("[data-link-submit]").forEach((button) => button.addEventListener("click", openLinkForm));
@@ -1279,21 +1712,56 @@ async function sendMessage(event) {
   event.preventDefault();
   const input = $("#message-input");
   const content = input.value.trim();
-  if (!content) return;
+  if (!content && !chatMediaFile) return;
+  if (!messageExtensionsReady && (chatMediaFile || replyTargetId)) return toast("Run supabase/community-update.sql to enable attachments and replies.");
   if (content.startsWith("/")) {
+    if (chatMediaFile || replyTargetId) return toast("Send the command without an attachment or reply.");
     input.value = "";
     return runCommand(content);
   }
-  const { data, error } = await db.from("messages").insert({
-    channel: currentChannel, author_id: profile.id, content,
-  }).select("id,channel,author_id,content,created_at").single();
-  if (error) return showError(error, "Message was not sent.");
+  const messageList = $("#messages-list");
+  const previousScrollTop = messageList?.scrollTop || 0;
+  const wasNearBottom = messageList && messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 60;
+  let imageUrl = null;
+  let uploadedPath = null;
+  if (chatMediaFile) {
+    const extension = chatMediaFile.type.split("/")[1].replace("jpeg", "jpg");
+    uploadedPath = `${profile.id}/${crypto.randomUUID()}.${extension}`;
+    const { error: uploadError } = await db.storage.from("chat-media").upload(uploadedPath, chatMediaFile, {
+      contentType: chatMediaFile.type, cacheControl: "3600",
+    });
+    if (uploadError) return showError(uploadError, "Could not upload this image or GIF.");
+    imageUrl = uploadedPath;
+  }
+  const messagePayload = { channel: currentChannel, author_id: profile.id, content };
+  if (messageExtensionsReady) Object.assign(messagePayload, { image_url: imageUrl, reply_to_id: replyTargetId });
+  const sendResult = await db.from("messages").insert(messagePayload)
+    .select(messageExtensionsReady
+      ? "id,channel,author_id,content,created_at,reply_to_id,image_url"
+      : "id,channel,author_id,content,created_at").single();
+  const { data, error } = sendResult;
+  if (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await db.storage.from("chat-media").remove([uploadedPath]);
+      if (cleanupError) console.warn("Unsent attachment cleanup failed.", cleanupError);
+    }
+    return showError(error, "Message was not sent.");
+  }
   try {
-    if (appendMessage(data)) renderView();
+    const added = appendMessage(data);
+    chatMediaFile = null;
+    replyTargetId = null;
+    if (added && activeView === "chat") renderView();
     const currentInput = $("#message-input");
-    currentInput.value = "";
-    currentInput.focus();
-    scrollToLatest();
+    if (currentInput) {
+      currentInput.value = "";
+      currentInput.focus();
+    }
+    if (wasNearBottom) scrollToLatest();
+    else {
+      $("#messages-list").scrollTop = previousScrollTop;
+      updateJumpButton();
+    }
   } catch (refreshError) {
     showError(refreshError, "Message sent, but the chat could not update.");
   }
@@ -1304,8 +1772,21 @@ async function runCommand(raw) {
   const args = raw.trim().split(/\s+/).slice(1);
   if (command === "/help") {
     toast(isStaff()
-      ? "Commands: /me, /rankapp, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
-      : "Commands: /me and /rankapp.");
+      ? "Commands: /me, /hi [preview], /rankapp, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
+      : "Commands: /me, /hi [preview], /rankapp.");
+    return;
+  }
+  if (command === "/hi") {
+    if (!communityUpdateReady) return toast("Run supabase/community-update.sql to enable /hi.");
+    if (args.length && args[0].toLowerCase() !== "preview") return toast("Use /hi or /hi preview.");
+    if (args[0]?.toLowerCase() === "preview") {
+      showHiAnnouncement({ username: profile.username, rank: profile.rank }, true);
+      return;
+    }
+    const { data, error } = await db.rpc("send_hi");
+    if (error) return showError(error, "Could not send your Hi announcement.");
+    showHiAnnouncement(data);
+    toast("Your Hi appeared for everyone. You can use /hi again in 24 hours.");
     return;
   }
   if (command === "/rankapp") return openApplicationForm();
@@ -1399,7 +1880,7 @@ function openApplicationForm() {
   if (applications.some((application) => application.applicant_id === profile.id && application.status === "Pending")) {
     return toast("You already have a pending rank application.");
   }
-  const rankOptions = ["Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder"]
+  const rankOptions = ["Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Admin", "Co-Founder"]
     .filter((rank) => rankLevel(rank) > rankLevel(profile.rank))
     .map((rank) => `<option>${rank}</option>`).join("");
   if (!rankOptions) return toast("You are already at the highest rank.");
@@ -1593,15 +2074,21 @@ async function openMemberProfile(userId) {
   let bioAvailable = true;
   try {
     let result = await db.from("profiles")
-      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
+      .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints,chat_background")
       .eq("id", userId)
       .single();
     if (result.error && ["42703", "PGRST204"].includes(result.error.code)) {
-      bioAvailable = false;
       result = await db.from("profiles")
-        .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+        .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
         .eq("id", userId)
         .single();
+      if (result.error && ["42703", "PGRST204"].includes(result.error.code)) {
+        bioAvailable = false;
+        result = await db.from("profiles")
+          .select("id,username,avatar_url,rank,status,coins,gems,chatpoints")
+          .eq("id", userId)
+          .single();
+      }
     }
     if (result.error) throw result.error;
     member = { ...member, ...result.data, bio: result.data.bio || "" };
@@ -1615,16 +2102,30 @@ async function openMemberProfile(userId) {
   const isOwnProfile = member.id === profile.id;
   const bioSection = isOwnProfile
     ? bioAvailable
-      ? `<form id="bio-form"><div class="form-field"><label for="profile-bio">Your bio</label><textarea id="profile-bio" maxlength="280" placeholder="Tell everyone a little about yourself...">${escapeHTML(member.bio || "")}</textarea><small class="field-hint">Up to 280 characters. Visible to other members.</small></div><button class="secondary-button" type="submit">Save bio</button></form>`
+      ? `<form id="bio-form"><div class="form-field"><label for="profile-bio">Your bio</label><textarea id="profile-bio" maxlength="280" placeholder="Tell everyone a little about yourself...">${escapeHTML(member.bio || "")}</textarea><small class="field-hint">Up to 280 characters. Visible to other members.</small></div><button class="secondary-button" type="submit">Save bio</button></form>${communityUpdateReady ? `<div class="form-field"><label for="chat-background">Chat background</label><select id="chat-background">${["default", "aurora", "sunset", "ocean", "forest"].map((background) => `<option value="${background}" ${member.chat_background === background ? "selected" : ""}>${background[0].toUpperCase()}${background.slice(1)}</option>`).join("")}</select><small class="field-hint">Only you see your selected background.</small></div><button class="secondary-button" id="save-chat-background" type="button">Save background</button>` : ""}`
       : '<p class="profile-bio">Run the updated community-interactions.sql migration to enable profile bios.</p>'
     : `<p class="profile-bio">${escapeHTML(member.bio || "No bio yet.")}</p>`;
+  const relationship = friendships.find((item) =>
+    (item.requester_id === profile.id && item.recipient_id === member.id)
+    || (item.requester_id === member.id && item.recipient_id === profile.id));
+  const friendAction = !friendsFeatureReady
+    ? ""
+    : !relationship
+    ? `<button class="secondary-button" data-friend-action="send" data-user="${member.id}">Add friend</button>`
+    : relationship.status === "accepted"
+      ? `<button class="secondary-button" data-friend-action="remove" data-user="${member.id}">Remove friend</button>`
+      : relationship.recipient_id === profile.id
+        ? `<button class="secondary-button" data-friend-action="accept" data-request="${relationship.id}" data-user="${member.id}">Accept request</button><button class="secondary-button" data-friend-action="decline" data-request="${relationship.id}" data-user="${member.id}">Decline</button>`
+        : `<span class="friend-pending">Request sent</span>`;
   const profileActions = isOwnProfile
     ? `<div class="profile-actions"><button class="secondary-button" id="change-username">Change username</button><button class="secondary-button" id="change-avatar">Change profile picture</button><button class="secondary-button" id="sign-out">Sign out</button></div>`
-    : "";
+    : `<div class="profile-actions">${friendAction}${communityUpdateReady ? `<button class="secondary-button" id="profile-message" data-open-dm="${member.id}">Private message</button>` : ""}</div>`;
   const modal = showModal(
     isOwnProfile ? "Your profile" : `${escapeHTML(member.username)}'s profile`,
     `<div class="profile-panel">${avatar(member)}<div class="application-person"><strong>${escapeHTML(member.username)}</strong><small>${rankLabel(member.rank)}</small></div></div>${bioSection}${profileActions}`
   );
+  $$("[data-friend-action]", modal).forEach((button) => button.addEventListener("click", () => handleFriendAction(button.dataset.friendAction, button.dataset.user, button.dataset.request)));
+  $("#profile-message", modal)?.addEventListener("click", () => { modal.close(); void openDirectMessage(member.id); });
   if (!isOwnProfile) return modal;
   $("#bio-form", modal)?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1634,7 +2135,7 @@ async function openMemberProfile(userId) {
       .select("id,username,avatar_url,bio,rank,status,coins,gems,chatpoints")
       .single();
     if (error) return showError(error, "Could not save your bio.");
-    profile = data;
+    profile = { ...profile, ...data };
     const ownIndex = profiles.findIndex((person) => person.id === profile.id);
     if (ownIndex >= 0) profiles[ownIndex] = { ...profiles[ownIndex], ...profile };
     modal.close();
@@ -1644,6 +2145,18 @@ async function openMemberProfile(userId) {
   $("#change-username", modal).addEventListener("click", () => { modal.close(); openUsernameForm(); });
   $("#change-avatar", modal).addEventListener("click", () => { modal.close(); $("#avatar-upload").click(); });
   $("#sign-out", modal).addEventListener("click", logout);
+  $("#save-chat-background", modal)?.addEventListener("click", async () => {
+    const chat_background = $("#chat-background", modal).value;
+    const { data, error } = await db.from("profiles").update({ chat_background })
+      .eq("id", profile.id).select("id,chat_background").single();
+    if (error) return showError(error, "Could not save your chat background.");
+    profile = { ...profile, ...data };
+    const profileIndex = profiles.findIndex((person) => person.id === profile.id);
+    if (profileIndex >= 0) profiles[profileIndex] = { ...profiles[profileIndex], ...profile };
+    modal.close();
+    if (activeView === "chat") renderView();
+    toast("Chat background saved.");
+  });
   return modal;
 }
 
@@ -1664,6 +2177,16 @@ function bindGlobalEvents() {
     openMemberProfile(profile.id);
   });
   $("#avatar-upload").addEventListener("change", uploadAvatar);
+  $("#chat-media-upload").addEventListener("change", (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) return toast("Choose a JPG, PNG, WebP, or GIF image.");
+    if (file.size > 5 * 1024 * 1024) return toast("Chat images and GIFs must be smaller than 5 MB.");
+    chatMediaFile = file;
+    renderView();
+    $("#message-input")?.focus();
+  });
   $("#wallet-open").addEventListener("click", () => showView("shop"));
   $("#search-input").addEventListener("input", () => { if (activeView === "chat") renderView(); });
   document.addEventListener("keydown", (event) => {

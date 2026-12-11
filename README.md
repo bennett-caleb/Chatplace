@@ -1,6 +1,6 @@
 # ChatPlace
 
-ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, rank applications, a shop, a server-backed Tycoon game, Klondike Solitaire, community game and website links, suggestion board, update board, and staff tools. New accounts can register from the public link and start as Members.
+ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, replies, image/GIF sharing, private messages, friends, rank applications, a shop, a server-backed Tycoon game, fishing, memory match, Klondike Solitaire, community links and boards, and staff tools. New accounts can register from the public link and start as Members.
 
 ## Set up the backend
 
@@ -16,7 +16,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 9. For an existing database, run [`supabase/rank-management.sql`](./supabase/rank-management.sql) after the progression migration. It enables the Founder-only rank editor and adds audit records without deleting data. Founders can assign any rank, including Founder, to other active members; self-rank changes are blocked. Do not rerun the older community migration afterward.
 10. Run [`supabase/games-links-tycoon.sql`](./supabase/games-links-tycoon.sql) after the other additive migrations (or after `schema.sql` on a new project). It adds the link board, four Tycoon upgrade paths, and all 40 boss tiers without resetting progress.
 11. Run [`supabase/community-interactions.sql`](./supabase/community-interactions.sql) after the other migrations. It adds private notifications, secure message deletion, profile bios, 50 server-managed Tycoon businesses, and more shop items. It is safe to run again after updates.
-12. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+12. Run [`supabase/community-update.sql`](./supabase/community-update.sql) after all the migrations above. It adds the Admin rank, 24-hour `/hi`, replies, friends, private DMs, secure DM image storage, public chat image/GIF uploads, personal chat backgrounds, editable community rules, Admin channel deletion, Fishing, 10 boss tiers, 50 additional levels on each of four Tycoon upgrade paths, and more titles. It is safe to rerun.
+13. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -53,11 +54,16 @@ Open `http://localhost:8000`.
 ## Server-enforced rules
 
 - Every new account receives Member rank; the browser cannot update rank, status, currencies, or chatpoints directly.
-- Rank ladder: Member → Homie → Right Hand Man → GF → VIP → Moderator → Manager → Co-Founder → Founder. Members apply for higher ranks; only Managers and above can approve or decline, and applicants cannot approve their own applications.
+- Rank ladder: Member → Homie → Right Hand Man → GF → VIP → Moderator → Manager → Admin → Co-Founder → Founder. Members apply for higher ranks; Manager and above can approve or decline, and applicants cannot approve their own applications. Admins can delete non-general channels; only Founders can manually assign ranks.
 - Founders can manually assign any rank, including Founder, to another active member. These changes are logged, and any pending rank application for that member is declined.
 - Active Moderators and higher can warn, mute, ban, or terminate lower-ranked members. Timed mutes can last 1 minute to 7 days and timed bans 1 minute to 30 days; staff can use `/unmute username reason` and `/unban username reason` to lift them early. The chat commands use durations such as `/mute username 30m reason` or `/ban username 2d reason`. Permanent bans and terminations block chat access.
 - Chat writes require an active, unmuted account, are limited to 1 message per second, and award chatpoints in a database trigger.
 - Chat keeps a bounded recent history and applies live message changes incrementally; it fetches cosmetics only for the current member and recent speakers.
+- `/hi` shows a large live rank-styled greeting to everyone online. Supabase enforces one use per member every 24 hours; `/hi preview` shows your own style without using the cooldown.
+- Replying to a message shows a quoted preview in the thread. Chat only follows new messages if you were already near the bottom, so sending while reading older messages preserves your position.
+- Active members can send public chat images and GIFs (5 MB maximum); uploads use private storage and signed links. Private conversations are limited to the sender and recipient, and DM attachments also use private storage with signed links.
+- Friend requests, accept/decline controls, and private conversations are available from the Friends & DMs page and member profiles.
+- Members can select a personal chat background. Managers and above can edit the community rules; Admins and above can delete channels except `#general`.
 - Tycoon actions refresh only the current member's balance and Tycoon status instead of reloading the full community.
 - Members can delete their own messages. Moderators and higher can delete messages from lower-ranked members; the database checks these permissions.
 - Private notifications are generated for moderation actions and reviewed rank applications, and are delivered live while members are online.
@@ -65,10 +71,10 @@ Open `http://localhost:8000`.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
 - Tycoon income accrues every second (capped at 5 hours). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes both chatpoints and cash.
-- Tycoon has 40 boss tiers, with separate income, damage, luck, and reward upgrades. Mining is marked as coming soon.
+- Tycoon has 50 boss tiers, with separate income, damage, luck, and reward upgrades. Each upgrade path has 70 levels. Mining is marked as coming soon.
 - Tycoon also has 50 coin-purchased businesses. Business ownership, purchases, and passive income settlement are handled by server-side database functions.
 - The shop includes additional collectible tags and titles, name colors, and animated name effects. Reduced-motion preferences disable animations.
-- Games includes browser-playable Klondike Solitaire. Members can suggest HTTPS game or website links; Managers and above review them before publication.
+- Games includes browser-playable Klondike Solitaire, Fishing for server-awarded coins, and Memory Match. Members can suggest HTTPS game or website links; Managers and above review them before publication.
 - Members can submit suggestions; Managers and above review them and publish updates visible to the community.
 - Profile photos are limited to 2 MB and stored in each member's own avatar folder.
 - Login uses a generated, non-deliverable Supabase email alias; real email addresses are not collected. Forgotten passwords cannot be recovered by users.

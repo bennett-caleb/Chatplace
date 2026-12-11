@@ -44,6 +44,10 @@ button { color: inherit; }
 .channels-label { margin-top: 29px; display: flex; align-items: center; justify-content: space-between; }
 .channels-label button { border: 0; background: none; color: var(--muted); font-size: 18px; padding: 0 4px; cursor: pointer; }
 .channel { padding: 8px 10px; gap: 9px; font-size: 12px; }
+.channel-row { display: flex; align-items: center; gap: 3px; }
+.channel-row .channel { min-width: 0; flex: 1; }
+.channel-delete { border: 0; border-radius: 5px; background: transparent; color: #8d727a; cursor: pointer; font-size: 16px; }
+.channel-delete:hover { background: #3a252c; color: #ff9ea4; }
 .channel span { color: #777987; font-size: 17px; }
 .channel.active { color: #e7e2f5; background: #20212a; }
 .channel.active span { color: var(--purple); }
@@ -68,6 +72,7 @@ button { color: inherit; }
 .rank-tag.right-hand-man { color: #f0ae8c; background: #432d27; }
 .rank-tag.gf { color: #f2a9c5; background: #442b3b; }
 .rank-tag.co-founder { color: #b6a4ff; background: #302a48; }
+.rank-tag.admin { color: #ffb987; background: #493328; }
 .user-menu { color: #7d7e8a; letter-spacing: 1px; }
 .sidebar-credit { text-align: center; color: #737480; font-size: 9px; padding: 1px 0 2px; }
 .sidebar-credit strong { color: #a4a4b0; font-weight: 600; }
@@ -123,6 +128,10 @@ button { color: inherit; }
 .chat-head-actions button:hover { color: white; border-color: #51466d; }
 .message-area { position: relative; flex: 1; min-height: 0; }
 .messages { height: 100%; min-height: 0; overflow-y: auto; padding: 19px 25px 10px; }
+.messages.chat-bg-aurora { background: radial-gradient(ellipse at 12% 10%, #253a4a99, transparent 48%), #171a24; }
+.messages.chat-bg-sunset { background: radial-gradient(ellipse at 88% 8%, #55333f88, transparent 48%), #21191f; }
+.messages.chat-bg-ocean { background: radial-gradient(ellipse at 50% 100%, #173c5988, transparent 55%), #141c25; }
+.messages.chat-bg-forest { background: radial-gradient(ellipse at 12% 90%, #22453888, transparent 50%), #171f1d; }
 .jump-to-latest { position: absolute; right: 24px; bottom: 14px; z-index: 2; border: 1px solid #625181; border-radius: 20px; padding: 8px 12px; background: #282334; color: #e4d8ff; box-shadow: 0 4px 18px #0007; font-size: 10px; cursor: pointer; }
 .jump-to-latest:hover { background: #39304c; }
 .date-divider { display: flex; align-items: center; gap: 13px; color: #777985; font-size: 9px; margin: 2px 0 18px; }
@@ -138,9 +147,17 @@ button { color: inherit; }
 .message-delete:hover { color: #ff9ea4; }
 .message-meta strong { font-size: 11px; }
 .message-meta time { color: #777986; font-size: 9px; }
+.message-reply { border: 0; border-radius: 5px; background: transparent; color: #888899; padding: 3px 6px; font-size: 9px; cursor: pointer; opacity: 0; }
+.message:hover .message-reply, .message-reply:focus-visible { opacity: 1; }
+.message-reply:hover { background: #302b3d; color: #d3c5ff; }
+.message-reply-preview { max-width: 520px; margin: 0 0 6px; padding: 6px 9px; border-left: 2px solid #8e75ce; border-radius: 0 5px 5px 0; background: #24222d; color: #aaa4ba; font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reply-composer { display: flex; align-items: center; justify-content: space-between; margin: 0 0 6px; padding: 6px 10px; border-left: 2px solid #9a7ce0; border-radius: 5px; background: #24212e; color: #c6b7ec; font-size: 10px; }
+.reply-composer button, .attachment-preview button { border: 0; background: transparent; color: #bdb1d8; cursor: pointer; font-size: 16px; }
+.attachment-preview { padding: 7px 8px; color: #c4b8e4; font-size: 9px; }
 .message-text { color: #ccccd5; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-text .mention { color: #c3adff; background: #322c43; padding: 1px 3px; border-radius: 3px; }
 .message-image { max-width: 220px; max-height: 180px; border-radius: 8px; margin-top: 7px; }
+.message-image { object-fit: cover; }
 .system-message { justify-content: center; color: #898998; font-size: 9px; margin: 10px 0 16px; }
 .system-message span { color: var(--mint); padding: 0 4px; }
 .composer-wrap { padding: 10px 25px 18px; }
@@ -341,6 +358,60 @@ button { color: inherit; }
 .profile-panel .avatar { width: 40px; height: 40px; }
 .profile-actions { display: flex; justify-content: space-between; gap: 8px; }
 .profile-actions button { flex: 1; }
+.friend-list { display: grid; gap: 9px; margin-bottom: 23px; }
+.friend-card { display: flex; align-items: center; gap: 11px; padding: 12px; border: 1px solid #2b2c35; border-radius: 10px; background: #191a21; }
+.friend-info { display: grid; gap: 5px; flex: 1; }
+.friend-info strong { font-size: 11px; }
+.friend-actions { display: flex; align-items: center; gap: 6px; }
+.friend-pending { color: #aaa1c2; font-size: 9px; }
+.section-title { margin: 20px 0 10px; font: 600 13px "Space Grotesk"; }
+.rules-copy { white-space: pre-wrap; overflow-wrap: anywhere; color: #d3d0de; font-size: 12px; line-height: 1.8; }
+.dm-modal { width: min(600px, calc(100vw - 32px)); }
+.dm-thread { display: flex; flex-direction: column; gap: 8px; max-height: min(55vh, 500px); min-height: 180px; overflow-y: auto; padding: 12px 0; }
+.dm-message { align-self: flex-start; max-width: 85%; padding: 9px 11px; border: 1px solid #30313b; border-radius: 10px; background: #1b1c25; }
+.dm-message.mine { align-self: flex-end; background: #292438; border-color: #51466d; }
+.dm-message strong { font-size: 9px; color: #c3b4e7; }
+.dm-message p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; }
+.dm-message time { color: var(--muted); font-size: 8px; }
+.dm-composer { display: flex; align-items: end; gap: 7px; border-top: 1px solid var(--line); padding-top: 10px; }
+.dm-composer textarea { flex: 1; min-height: 37px; max-height: 90px; resize: vertical; border: 1px solid #343540; border-radius: 7px; padding: 8px; background: #14151b; color: var(--text); }
+.dm-attach { white-space: nowrap; cursor: pointer; }
+.hi-announcement { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: #090910d9; backdrop-filter: blur(7px); animation: hi-fade-in .2s ease-out; }
+.hi-card { display: grid; justify-items: center; gap: 10px; padding: clamp(30px, 8vw, 80px); border: 1px solid #a68cff77; border-radius: 28px; background: radial-gradient(ellipse at 50% 0, #7157a655, transparent 70%), linear-gradient(145deg, #242031, #171820); box-shadow: 0 25px 100px #000b, 0 0 80px #9175e544; text-align: center; animation: hi-pop .35s cubic-bezier(.16, 1, .3, 1); }
+.hi-card strong { color: #f2edff; font: 700 clamp(80px, 22vw, 220px)/.9 "Space Grotesk"; letter-spacing: -.08em; text-shadow: 0 0 30px #b19aff88; }
+.hi-rank { color: #d1c5f3; font-size: 11px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; }
+.hi-byline { color: #bcb8c9; font-size: clamp(11px, 2vw, 15px); }
+.rank-homie .hi-card { border-color: #f0cf9377; box-shadow: 0 25px 100px #000b, 0 0 80px #f0cf9344; }
+.rank-homie .hi-card strong { color: #ffe2a8; text-shadow: 0 0 35px #f0cf9388; }
+.rank-right-hand-man .hi-card { border-color: #f0ae8c77; box-shadow: 0 25px 100px #000b, 0 0 80px #f0ae8c44; }
+.rank-right-hand-man .hi-card strong { color: #ffc09e; text-shadow: 0 0 35px #f0ae8c88; }
+.rank-gf .hi-card { border-color: #f2a9c577; box-shadow: 0 25px 100px #000b, 0 0 80px #f2a9c544; }
+.rank-gf .hi-card strong { color: #ffd1e1; text-shadow: 0 0 35px #f2a9c588; }
+.rank-vip .hi-card { border-color: #d5abff77; box-shadow: 0 25px 100px #000b, 0 0 80px #d5abff44; }
+.rank-vip .hi-card strong { color: #e8ccff; text-shadow: 0 0 35px #d5abff88; }
+.rank-moderator .hi-card, .rank-manager .hi-card { border-color: #78dfba77; box-shadow: 0 25px 100px #000b, 0 0 80px #78dfba44; }
+.rank-moderator .hi-card strong, .rank-manager .hi-card strong { color: #b6f4dc; text-shadow: 0 0 35px #78dfba88; }
+.rank-admin .hi-card, .rank-founder .hi-card { border-color: #ffb98799; box-shadow: 0 25px 100px #000b, 0 0 80px #ffae5d55; }
+.rank-admin .hi-card strong, .rank-founder .hi-card strong { color: #ffcf91; text-shadow: 0 0 35px #ffae5d99; }
+.rank-co-founder .hi-card { border-color: #b6a4ff99; box-shadow: 0 25px 100px #000b, 0 0 80px #b6a4ff55; }
+.rank-co-founder .hi-card strong { color: #ddd2ff; text-shadow: 0 0 35px #b6a4ff99; }
+.fishing-scene { position: relative; display: grid; place-items: center; min-height: 250px; overflow: hidden; margin: 25px 0 18px; border: 1px solid #344c63; border-radius: 18px; background: linear-gradient(#28394f 0 46%, #24647a 46%, #163b53); }
+.fishing-sun { position: absolute; top: 26px; right: 12%; color: #f6d28c; font-size: 42px; }
+.fishing-water { position: absolute; inset: auto 0 20px; color: #91dcec; text-align: center; letter-spacing: 12px; opacity: .7; }
+.fishing-rod { z-index: 1; font-size: 80px; filter: drop-shadow(0 10px 12px #071a2a); }
+.fish-button { display: block; min-width: 210px; margin: auto; padding: 13px 20px; font-size: 12px; }
+.fish-result { display: grid; justify-items: center; gap: 5px; margin: 15px 0; color: #d4f5ea; }
+.fish-result span { font-size: 35px; }
+.fish-result strong { font-size: 14px; }
+.fish-result small, .game-note { color: var(--muted); font-size: 10px; text-align: center; }
+.memory-grid { display: grid; grid-template-columns: repeat(4, minmax(50px, 105px)); justify-content: center; gap: 10px; margin: 30px auto; }
+.memory-card { aspect-ratio: 1; border: 1px solid #51466d; border-radius: 12px; background: linear-gradient(145deg, #302a42, #1d1b25); color: #cdbdff; font-size: clamp(22px, 5vw, 38px); cursor: pointer; transition: transform .18s, background .18s; }
+.memory-card:hover { transform: translateY(-2px); background: #39304c; }
+.memory-card.flipped, .memory-card.matched { background: #23433a; border-color: #548776; }
+.memory-card.matched { opacity: .75; }
+.game-page { max-width: 760px; }
+@keyframes hi-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes hi-pop { from { transform: scale(.82); opacity: .5; } to { transform: scale(1); opacity: 1; } }
 .profile-bio { margin: 0 0 14px; color: #c3c2cd; font-size: 10px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .field-hint { color: var(--muted); font-size: 8px; }
 .auth-card code { color: #c9b8ff; overflow-wrap: anywhere; }
@@ -438,6 +509,16 @@ span.solitaire-card { cursor: default; }
 @media (max-width: 900px) { .tycoon-grid { grid-template-columns: 1fr; } .tycoon-card { min-height: 220px; } }
 @media (max-width: 900px) { .boss-grid, .upgrade-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) { .boss-overview { grid-template-columns: 1fr; } .game-catalog, .link-grid { grid-template-columns: 1fr; } .solitaire-page .page-heading-row { gap: 11px; } .mining-coming-soon { align-items: start; flex-wrap: wrap; } .mining-coming-soon .coming-soon-pill { margin-left: 58px; } }
+@media (hover: none) { .message-reply { opacity: 1; } }
+@media (max-width: 520px) {
+  .friend-card { align-items: flex-start; flex-wrap: wrap; }
+  .friend-actions { width: 100%; padding-left: 44px; }
+  .dm-composer { flex-wrap: wrap; }
+  .dm-composer textarea { flex-basis: 100%; }
+  .chat-head-actions button { padding: 6px; font-size: 9px; }
+  .reply-composer span { max-width: calc(100vw - 120px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 @media (prefers-reduced-motion: reduce) {
   .name-effect.fire, .name-effect.glitch, .name-effect.neon-pulse, .name-effect.rainbow { animation: none; }
+  .hi-announcement, .hi-card { animation: none; }
 }
