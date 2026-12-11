@@ -628,7 +628,7 @@ function renderMessage(message) {
 
 async function loadMessages() {
   let result = await db.from("messages")
-    .select("id,channel,author_id,content,created_at,reply_to_id,image_url,reply_to:messages!messages_reply_to_id_fkey(id,content,profiles!messages_author_id_fkey(username)),profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
+    .select("id,channel,author_id,content,created_at,reply_to_id,image_url,profiles!messages_author_id_fkey(id,username,rank,avatar_url)")
     .eq("channel", currentChannel).order("created_at", { ascending: false }).limit(100);
   if (result.error && isMissingDatabaseFeature(result.error)) {
     messageExtensionsReady = false;
@@ -641,6 +641,16 @@ async function loadMessages() {
   const { data, error } = result;
   if (error) throw error;
   await loadInventoryForUsers(data.map((row) => row.author_id));
+  const replyIds = [...new Set(data.map((row) => row.reply_to_id).filter(Boolean))];
+  const repliesById = new Map();
+  if (replyIds.length) {
+    const { data: replies, error: repliesError } = await db.from("messages")
+      .select("id,channel,content,profiles!messages_author_id_fkey(username)")
+      .in("id", replyIds)
+      .eq("channel", currentChannel);
+    if (repliesError) showError(repliesError, "Could not load reply previews.");
+    else replies.forEach((reply) => repliesById.set(reply.id, reply));
+  }
   let imageSignError;
   const withSignedImages = await Promise.all(data.reverse().map(async (row) => {
     if (!row.image_url || row.image_url.startsWith("https://")) return row;
@@ -652,7 +662,11 @@ async function loadMessages() {
     }
   }));
   if (imageSignError) showError(imageSignError, "Some chat images could not be loaded.");
-  messages = withSignedImages.map((row) => ({ ...row, author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" } }));
+  messages = withSignedImages.map((row) => ({
+    ...row,
+    reply_to: repliesById.get(row.reply_to_id) || null,
+    author: row.profiles || profiles.find((item) => item.id === row.author_id) || { id: row.author_id, username: "Member", rank: "Member" },
+  }));
 }
 
 async function loadInventoryForUsers(userIds) {
