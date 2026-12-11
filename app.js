@@ -600,6 +600,7 @@ function renderChat() {
   const query = $("#search-input").value.trim().toLowerCase();
   const replyingTo = messages.find((message) => message.id === replyTargetId);
   const visibleMessages = messages.filter((message) => !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query));
+  const cosmeticsByUser = getMessageCosmetics();
   return `<section class="chat-layout">
     <div class="chat-head"><div class="channel-title"><span class="hash-mark">#</span><div><h1>${escapeHTML(currentChannel)}</h1><p>${currentChannel === "staffchat" ? "Private channel for staff." : currentChannel === "general" ? "The place for everything and everyone." : `Welcome to ${escapeHTML(currentChannel)}.`}</p></div></div>
       <div class="chat-head-actions">${communityUpdateReady ? '<button data-chat-action="rules">Community rules</button>' : ""}<button data-chat-action="members">♙ ${presenceUsers.length} online</button><button data-chat-action="invite">＋ Invite</button></div>
@@ -607,7 +608,7 @@ function renderChat() {
     ${chatLocked ? `<div class="chat-lock-banner" role="status"><span>Public chat is paused. Staff can continue in <strong>#staffchat</strong>.</span>${isStaff() && currentChannel !== "staffchat" ? '<button type="button" class="secondary-button" data-open-staffchat>Open staffchat</button>' : ""}</div>` : ""}
     <div class="message-area">
       <div class="messages chat-bg-${escapeHTML(profile.chat_background || "default")}" id="messages-list"><div class="date-divider">RECENT MESSAGES</div>
-        ${visibleMessages.map(renderMessage).join("")}
+        ${visibleMessages.map((message) => renderMessage(message, cosmeticsByUser)).join("")}
         ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}
       </div>
       <button class="jump-to-latest hidden" id="jump-to-latest" type="button">↓ Jump to latest</button>
@@ -619,14 +620,23 @@ function renderChat() {
   </section>`;
 }
 
-function renderMessage(message) {
+function getMessageCosmetics() {
+  const itemsById = new Map(shopItems.map((item) => [item.id, item]));
+  const cosmeticsByUser = new Map();
+  for (const entry of memberInventories) {
+    const item = itemsById.get(entry.item_id);
+    if (!item) continue;
+    if (!cosmeticsByUser.has(entry.user_id)) cosmeticsByUser.set(entry.user_id, []);
+    cosmeticsByUser.get(entry.user_id).push(item);
+  }
+  return cosmeticsByUser;
+}
+
+function renderMessage(message, cosmeticsByUser) {
   const user = message.author;
   const time = new Date(message.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const formatted = escapeHTML(message.content).replace(/@([A-Za-z][\w ]{0,24})/g, '<span class="mention">@$1</span>');
-  const ownedItems = memberInventories
-    .filter((entry) => entry.user_id === user.id)
-    .map((entry) => shopItems.find((item) => item.id === entry.item_id))
-    .filter(Boolean);
+  const ownedItems = cosmeticsByUser.get(user.id) || [];
   const colorItem = ownedItems.find((item) => item.effect_type === "color");
   const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
   const nameEffectClass = ["stardust", "golden-hour", "fire", "glitch", "neon-pulse", "ice", "toxic", "electric", "shadow", "rainbow"]
@@ -772,8 +782,9 @@ function renderMessagesListInPlace() {
   const visibleMessages = messages.filter((message) =>
     !query || message.content.toLowerCase().includes(query) || message.author.username.toLowerCase().includes(query)
   );
+  const cosmeticsByUser = getMessageCosmetics();
   messageList.innerHTML = `<div class="date-divider">RECENT MESSAGES</div>
-    ${visibleMessages.map(renderMessage).join("")}
+    ${visibleMessages.map((message) => renderMessage(message, cosmeticsByUser)).join("")}
     ${visibleMessages.length ? "" : `<div class="empty-state">${query ? "No messages match your search." : "It's quiet in here. Start the conversation."}</div>`}`;
   if (wasNearBottom) scrollToLatest(false);
   else {
@@ -2296,7 +2307,7 @@ function bindGlobalEvents() {
     $("#message-input")?.focus();
   });
   $("#wallet-open").addEventListener("click", () => showView("shop"));
-  $("#search-input").addEventListener("input", () => { if (activeView === "chat") renderView(); });
+  $("#search-input").addEventListener("input", () => { if (activeView === "chat") renderMessagesListInPlace(); });
   document.addEventListener("keydown", (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault(); $("#search-input").focus();
