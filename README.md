@@ -1,6 +1,6 @@
 # ChatPlace
 
-ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, rank applications, a shop, a server-backed Tycoon game, suggestion board, update board, and staff tools. New accounts can register from the public link and start as Members.
+ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, rank applications, a shop, a server-backed Tycoon game, Klondike Solitaire, community game and website links, suggestion board, update board, and staff tools. New accounts can register from the public link and start as Members.
 
 ## Set up the backend
 
@@ -14,7 +14,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 7. For an existing database, also run [`supabase/suggestion-update-boards.sql`](./supabase/suggestion-update-boards.sql). It adds the public suggestion and update boards without deleting data. Members can submit one suggestion every five minutes; Managers and higher can review suggestions and publish updates.
 8. For an existing database, run [`supabase/tycoon-progression.sql`](./supabase/tycoon-progression.sql) after the community and suggestion-board migrations. It adds Tycoon levels, XP, damage upgrades, titles, per-second income, and timed moderation commands while preserving existing accounts and game progress. New projects get these features from `schema.sql`.
 9. For an existing database, run [`supabase/rank-management.sql`](./supabase/rank-management.sql) after the progression migration. It enables the Founder-only rank editor and adds audit records without deleting data. Founders can assign any rank, including Founder, to other active members; self-rank changes are blocked. Do not rerun the older community migration afterward.
-10. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+10. Run [`supabase/games-links-tycoon.sql`](./supabase/games-links-tycoon.sql) after the other additive migrations (or after `schema.sql` on a new project). It adds the link board, four Tycoon upgrade paths, and all 40 boss tiers without resetting progress.
+11. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -58,6 +59,8 @@ Open `http://localhost:8000`.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
 - Tycoon income accrues every second (capped at 5 hours). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes both chatpoints and cash.
+- Tycoon has 40 boss tiers, with separate income, damage, luck, and reward upgrades. Mining is marked as coming soon.
+- Games includes browser-playable Klondike Solitaire. Members can suggest HTTPS game or website links; Managers and above review them before publication.
 - Members can submit suggestions; Managers and above review them and publish updates visible to the community.
 - Profile photos are limited to 2 MB and stored in each member's own avatar folder.
 - Login uses a generated, non-deliverable Supabase email alias; real email addresses are not collected. Forgotten passwords cannot be recovered by users.

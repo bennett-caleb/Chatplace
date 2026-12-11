@@ -22,6 +22,9 @@ let channels = [];
 let applications = [];
 let suggestions = [];
 let siteUpdates = [];
+let communityLinks = [];
+let linksLoaded = false;
+let linksLoading = false;
 let messages = [];
 let shopItems = [];
 let inventory = [];
@@ -31,6 +34,10 @@ let presenceUsers = [];
 let tycoonStatus;
 let tycoonLoading = false;
 let tycoonRefreshTimer;
+let tycoonTab = "bosses";
+let solitaireGame;
+let solitaireSelection = null;
+let activeGame = null;
 let suggestionsLoaded = false;
 let suggestionsLoading = false;
 let updatesLoaded = false;
@@ -298,6 +305,8 @@ function showView(view) {
   $("#top-context").textContent = ({
     chat: `# ${currentChannel}`,
     tycoon: "Tycoon",
+    games: "Games",
+    links: "Community links",
     suggestions: "Suggestions",
     updates: "Update board",
     leaderboard: "Leaderboard",
@@ -308,6 +317,7 @@ function showView(view) {
   $("#rightbar").classList.toggle("hidden", view !== "chat");
   if (view === "suggestions") void loadSuggestions();
   else if (view === "updates") void loadSiteUpdates();
+  else if (view === "links") void loadCommunityLinks();
   renderView();
   if (view === "tycoon") {
     void loadTycoonStatus();
@@ -325,6 +335,8 @@ function renderView() {
   const root = $("#view-root");
   if (activeView === "chat") root.innerHTML = renderChat();
   else if (activeView === "tycoon") root.innerHTML = renderTycoon();
+  else if (activeView === "games") root.innerHTML = renderGames();
+  else if (activeView === "links") root.innerHTML = renderLinks();
   else if (activeView === "suggestions") root.innerHTML = renderSuggestions();
   else if (activeView === "updates") root.innerHTML = renderUpdates();
   else if (activeView === "leaderboard") root.innerHTML = renderLeaderboard();
@@ -614,10 +626,10 @@ function renderShop() {
 }
 
 function renderTycoon() {
-  if (!tycoonStatus || tycoonStatus.level === undefined) {
+  if (!tycoonStatus || tycoonStatus.level === undefined || tycoonStatus.luck_level === undefined) {
     const setupMessage = tycoonLoading
       ? "Loading your Tycoon…"
-      : "Run the Tycoon progression database update to unlock the new upgrades and levels.";
+      : "Run the games-links-tycoon.sql database update to unlock the 40-tier boss path and new upgrades.";
     return `<section class="page-wrap"><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Grow your business, build your level, and take on bosses.</p><div class="empty-state">${setupMessage}</div></section>`;
   }
   const elapsedSeconds = Math.min(18000, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
@@ -628,16 +640,241 @@ function renderTycoon() {
   const bossCooldown = bossReadyAt && bossReadyAt > new Date()
     ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
     : "Ready to fight";
+  const upgrades = [
+    { key: "income", level: tycoonStatus.upgrade_level, cost: tycoonStatus.upgrade_cost, max: 20, icon: "🏪", title: "Business income", text: `Earn ${tycoonStatus.income_per_second} coins per second. Next level increases income by 1 coin each second.`, action: "upgrade" },
+    { key: "damage", level: tycoonStatus.damage_level, cost: tycoonStatus.damage_upgrade_cost, max: 20, icon: "⚔️", title: "Boss damage", text: `Deal ${tycoonStatus.damage} damage per fight. Each upgrade improves your chance to defeat a boss.`, action: "damage" },
+    { key: "luck", level: tycoonStatus.luck_level, cost: tycoonStatus.luck_upgrade_cost, max: 20, icon: "🍀", title: "Lucky charm", text: `Add ${tycoonStatus.luck_bonus}% to your boss win chance.`, action: "luck" },
+    { key: "reward", level: tycoonStatus.reward_level, cost: tycoonStatus.reward_upgrade_cost, max: 20, icon: "💰", title: "Bounty boost", text: `Increase boss coin rewards by ${tycoonStatus.reward_bonus}%.`, action: "reward" },
+  ];
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Earn coins every second, level up, upgrade your damage, and challenge bosses.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
     <article class="tycoon-level-card"><div><span class="level-pill">LEVEL ${tycoonStatus.level}</span><span class="title-pill">${escapeHTML(tycoonStatus.title)}</span><strong class="tycoon-xp-label">${tycoonStatus.level >= 100 ? "Max level" : `${tycoonStatus.experience} / ${xpToNext} XP`}</strong></div><div class="xp-track"><span style="width:${xpProgress}%"></span></div></article>
-    <div class="tycoon-grid">
-      <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Income upgrade ${tycoonStatus.upgrade_level} · Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to 5 hours.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
-      <article class="tycoon-card"><div class="tycoon-art">⚙️</div><div class="page-eyebrow">INCOME UPGRADE</div><h2>Improve your shop</h2><p>Upgrade ${tycoonStatus.upgrade_level + 1} will increase your coins-per-second rate.</p><button class="secondary-button" data-tycoon-action="upgrade" ${tycoonStatus.upgrade_level >= 20 || profile.coins < tycoonStatus.upgrade_cost ? "disabled" : ""}>Upgrade · ● ${tycoonStatus.upgrade_cost.toLocaleString()}</button></article>
-      <article class="tycoon-card"><div class="tycoon-art">⚔️</div><div class="page-eyebrow">DAMAGE UPGRADE</div><h2>Hit harder</h2><p>Damage level ${tycoonStatus.damage_level} · Current damage ${tycoonStatus.damage}. Each upgrade increases your damage and boss-win chance.</p><button class="secondary-button" data-tycoon-action="damage" ${tycoonStatus.damage_level >= 20 || profile.coins < tycoonStatus.damage_upgrade_cost ? "disabled" : ""}>Damage upgrade · ● ${tycoonStatus.damage_upgrade_cost.toLocaleString()}</button></article>
-      <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS CHALLENGE · LEVEL ${tycoonStatus.boss_level}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss strength: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins</small></article>
-    </div>
-    <div class="application-tip tycoon-tip"><strong>More titles and tags</strong>Level up to earn titles like Shop Owner, Tycoon, Boss Breaker, and Coin Legend. More titles are also in the shop.</div>
+    <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · 40 tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades</button></div>
+    ${tycoonTab === "bosses" ? `<div class="boss-overview"><div><span class="page-eyebrow">CURRENT CHALLENGE</span><strong>Tier ${tycoonStatus.boss_level} of 40</strong><small>${tycoonStatus.boss_wins} victories · next tier every 3 victories</small></div><div class="boss-tier-track">${Array.from({ length: 40 }, (_, index) => `<span class="${index + 1 < tycoonStatus.boss_level ? "cleared" : index + 1 === tycoonStatus.boss_level ? "current" : ""}" title="Tier ${index + 1}"></span>`).join("")}</div></div>
+      <div class="tycoon-grid boss-grid">
+        <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to 5 hours.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
+        <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS TIER ${tycoonStatus.boss_level} / 40</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss health: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins · ${tycoonStatus.boss_level >= 40 ? "Final tier reached!" : `${40 - tycoonStatus.boss_level} tiers remain`}</small></article>
+      </div>
+      <div class="application-tip tycoon-tip"><strong>Boss path</strong>Defeat bosses to earn coins and XP. Every three victories unlocks the next tier, up to 40. Prepare with upgrades before each fight.</div>
+    ` : `<div class="tycoon-grid upgrade-grid">${upgrades.map((upgrade) => `<article class="tycoon-card upgrade-card"><div class="tycoon-art">${upgrade.icon}</div><div class="page-eyebrow">LEVEL ${upgrade.level} / ${upgrade.max}</div><h2>${upgrade.title}</h2><p>${upgrade.text}</p><button class="secondary-button" data-tycoon-action="${upgrade.action}" ${upgrade.level >= upgrade.max || profile.coins < upgrade.cost ? "disabled" : ""}>${upgrade.level >= upgrade.max ? "Max level" : `Upgrade · ● ${upgrade.cost.toLocaleString()}`}</button></article>`).join("")}</div>
+      <section class="mining-coming-soon"><div class="mining-icon">⛏</div><div><span class="page-eyebrow">COMING SOON</span><h2>Mining</h2><p>Dig for rare finds, discover new materials, and power up your Tycoon empire.</p></div><span class="coming-soon-pill">IN DEVELOPMENT</span></section>
+    `}
+    <div class="application-tip tycoon-tip"><strong>Level up and show off</strong>Earn XP from your business and boss fights. Unlock titles like Shop Owner, Tycoon, Boss Breaker, and Coin Legend.</div>
     </section>`;
+}
+
+function renderGames() {
+  if (activeGame !== "solitaire") {
+    return `<section class="page-wrap"><div class="page-eyebrow">Take a break</div><h1 class="page-title">Games</h1><p class="page-description">Play a quick game while you hang out in ChatPlace.</p>
+      <div class="game-catalog"><button class="game-tile" data-game="solitaire"><span class="game-tile-art">🂡</span><strong>Solitaire</strong><small>Classic Klondike · draw one</small><span class="primary-button">Play now</span></button><article class="game-tile game-coming"><span class="game-tile-art">🎲</span><strong>More games</strong><small>More community games are on the way.</small><span class="coming-soon-pill">COMING SOON</span></article></div></section>`;
+  }
+  if (!solitaireGame?.started) startSolitaire();
+  return renderSolitaire();
+}
+
+function renderSolitaireCard(card, source, index, selected = false, pileIndex = "") {
+  if (source === "foundation") return `<span class="solitaire-card ${card.suit === "♥" || card.suit === "♦" ? "red-card" : ""}">${card.rank}${card.suit}</span>`;
+  if (!card.faceUp) return `<button class="solitaire-card card-back" data-solitaire-card="${source}" data-index="${index}" data-pile="${pileIndex}" aria-label="Face-down card">✦</button>`;
+  return `<button class="solitaire-card ${selected ? "selected" : ""} ${card.suit === "♥" || card.suit === "♦" ? "red-card" : ""}" data-solitaire-card="${source}" data-index="${index}" data-pile="${pileIndex}" aria-label="${cardLabel(card)}">${card.rank}${card.suit}</button>`;
+}
+
+function cardLabel(card) {
+  return `${card.rank} of ${({ "♠": "spades", "♥": "hearts", "♦": "diamonds", "♣": "clubs" })[card.suit]}`;
+}
+
+function renderSolitaire() {
+  const game = solitaireGame;
+  const wasteTop = game.waste.at(-1);
+  const foundationMarkup = game.foundations.map((pile, index) => {
+    const top = pile.at(-1);
+    return `<button type="button" class="solitaire-slot foundation-slot" data-solitaire-target="foundation" data-pile="${index}" aria-label="Foundation ${index + 1}">${top ? renderSolitaireCard(top, "foundation", index) : "A"}</button>`;
+  }).join("");
+  const tableauMarkup = game.tableau.map((pile, pileIndex) => {
+    const cards = pile.map((card, index) => `<div class="tableau-card ${card.faceUp ? "face-up" : "face-down"}" style="--card-offset:${index}">${renderSolitaireCard(card, "tableau", index, solitaireSelection?.source === "tableau" && solitaireSelection.pile === pileIndex && index >= solitaireSelection.index, pileIndex)}</div>`).join("");
+    return `<div class="solitaire-pile" data-solitaire-target="tableau" data-pile="${pileIndex}" aria-label="Tableau pile ${pileIndex + 1}">${cards || '<span class="empty-pile">K</span>'}</div>`;
+  }).join("");
+  return `<section class="page-wrap solitaire-page"><div class="page-heading-row"><div><div class="page-eyebrow">Games · Klondike</div><h1 class="page-title">Solitaire</h1><p class="page-description">Build each suit from Ace to King. Move cards by selecting one, then selecting its destination.</p></div><div class="solitaire-actions"><button class="secondary-button" data-solitaire-action="restart">New game</button><button class="secondary-button" data-game="catalog">All games</button></div></div>
+    ${game.won ? '<div class="application-tip"><strong>You cleared the board!</strong>Congratulations—every card is home.</div>' : ""}
+    <div class="solitaire-board">
+      <div class="solitaire-top-row"><button class="solitaire-slot stock-slot" data-solitaire-action="stock" aria-label="Draw or recycle stock">${game.stock.length ? "✦" : "↻"}<small>${game.stock.length}</small></button><div class="solitaire-slot waste-slot">${wasteTop ? renderSolitaireCard(wasteTop, "waste", 0, solitaireSelection?.source === "waste") : "Waste"}</div><div class="solitaire-spacer"></div>${foundationMarkup}</div>
+      <div class="solitaire-tableau">${tableauMarkup}</div>
+    </div><p class="solitaire-help">Tip: alternate red and black cards in descending order. Only Kings can fill empty columns.</p></section>`;
+}
+
+function startSolitaire() {
+  const suits = ["♠", "♥", "♦", "♣"];
+  const ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+  const deck = suits.flatMap((suit) => ranks.map((rank) => ({ suit, rank, faceUp: false })));
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  const tableau = Array.from({ length: 7 }, (_, index) => deck.splice(0, index + 1));
+  tableau.forEach((pile) => { pile.at(-1).faceUp = true; });
+  solitaireGame = { stock: deck, waste: [], foundations: [[], [], [], []], tableau, started: true, won: false };
+  solitaireSelection = null;
+}
+
+function playSolitaireAction(action) {
+  if (action === "restart") {
+    startSolitaire();
+    renderView();
+  } else if (action === "stock") {
+    if (solitaireGame.stock.length) {
+      const card = solitaireGame.stock.pop();
+      card.faceUp = true;
+      solitaireGame.waste.push(card);
+    } else if (solitaireGame.waste.length) {
+      solitaireGame.stock = solitaireGame.waste.reverse().map((card) => ({ ...card, faceUp: false }));
+      solitaireGame.waste = [];
+    }
+    solitaireSelection = null;
+    renderView();
+  }
+}
+
+function selectSolitaireCard(source, index, pileIndex) {
+  if (source === "foundation") return;
+  const isSameSourcePile = solitaireSelection?.source === source
+    && (source === "waste" || solitaireSelection.pile === pileIndex);
+  if (solitaireSelection && !isSameSourcePile) {
+    if (moveSolitaireSelection(source, pileIndex)) {
+      renderView();
+      return;
+    }
+  }
+  if (source === "waste") {
+    if (solitaireGame.waste.length) solitaireSelection = { source, index: 0 };
+  } else {
+    const pile = solitaireGame.tableau[pileIndex];
+    if (!pile) return;
+    const card = pile[index];
+    if (!card?.faceUp) {
+      if (index === pile.length - 1) {
+        card.faceUp = true;
+        solitaireSelection = null;
+        renderView();
+      }
+      return;
+    }
+    solitaireSelection = { source, pile: pileIndex, index };
+  }
+  renderView();
+}
+
+function selectedSolitaireCards() {
+  if (!solitaireSelection) return [];
+  if (solitaireSelection.source === "waste") return [solitaireGame.waste.at(-1)].filter(Boolean);
+  return solitaireGame.tableau[solitaireSelection.pile].slice(solitaireSelection.index);
+}
+
+function moveSolitaireSelection(destination, pileIndex) {
+  const selected = selectedSolitaireCards();
+  if (!selected.length) return false;
+  const movingCard = selected[0];
+  if (destination === "foundation") {
+    if (selected.length !== 1) return false;
+    const foundation = solitaireGame.foundations[pileIndex];
+    const top = foundation.at(-1);
+    if (top ? top.suit !== movingCard.suit || solitaireRank(movingCard) !== solitaireRank(top) + 1 : movingCard.rank !== "A") return false;
+    foundation.push(takeSolitaireSelection()[0]);
+  } else if (destination === "tableau") {
+    const targetPile = solitaireGame.tableau[pileIndex];
+    const target = targetPile.at(-1);
+    if (target && !target.faceUp) return false;
+    if (target ? !canStackOn(movingCard, target) : movingCard.rank !== "K") return false;
+    targetPile.push(...takeSolitaireSelection());
+  } else return false;
+  const won = solitaireGame.foundations.every((pile) => pile.length === 13);
+  solitaireGame.won = won;
+  solitaireSelection = null;
+  return true;
+}
+
+function takeSolitaireSelection() {
+  if (solitaireSelection.source === "waste") return [solitaireGame.waste.pop()];
+  const sourcePile = solitaireGame.tableau[solitaireSelection.pile];
+  const cards = sourcePile.splice(solitaireSelection.index);
+  if (sourcePile.length) sourcePile.at(-1).faceUp = true;
+  return cards;
+}
+
+function canStackOn(card, target) {
+  const cardIsRed = card.suit === "♥" || card.suit === "♦";
+  const targetIsRed = target.suit === "♥" || target.suit === "♦";
+  return cardIsRed !== targetIsRed && solitaireRank(card) === solitaireRank(target) - 1;
+}
+
+function solitaireRank(card) {
+  return ({ A: 1, J: 11, Q: 12, K: 13 })[card.rank] || Number(card.rank);
+}
+
+function renderLinks() {
+  if (!linksLoaded) {
+    return `<section class="page-wrap"><div class="page-eyebrow">Share your finds</div><h1 class="page-title">Game & website links</h1><p class="page-description">A place to recommend fun games and useful websites to the community.</p><div class="empty-state">${linksLoading ? "Loading links…" : "Links couldn't load. Try opening this page again."}</div></section>`;
+  }
+  const visibleLinks = [...communityLinks].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Share your finds</div><h1 class="page-title">Game & website links</h1><p class="page-description">Recommend a game or website. Links are reviewed by staff before everyone can see them.</p></div><button class="primary-button" data-link-submit>＋ Suggest a link</button></div>
+    <div class="link-grid">${visibleLinks.length ? visibleLinks.map((link) => {
+      const author = profiles.find((person) => person.id === link.author_id)?.username || "Community member";
+      const reviewControl = canApprove() && link.status === "Pending"
+        ? `<div class="application-actions"><button class="primary-button" data-link-review="${link.id}" data-decision="Approved">Approve</button><button class="reject-button" data-link-review="${link.id}" data-decision="Declined">Decline</button></div>`
+        : "";
+      return `<article class="community-link-card"><span class="application-status ${link.status === "Pending" ? "pending" : ""}">${escapeHTML(link.status)}</span><h2>${escapeHTML(link.title)}</h2><p>${escapeHTML(link.description)}</p><small>Suggested by ${escapeHTML(author)}</small>${link.status === "Approved" ? `<a class="primary-button link-open" href="${escapeHTML(link.url)}" target="_blank" rel="noopener noreferrer">Open website ↗</a>` : ""}${reviewControl}</article>`;
+    }).join("") : '<div class="empty-state">No links yet. Share a good one with the community!</div>'}</div></section>`;
+}
+
+async function loadCommunityLinks() {
+  linksLoading = true;
+  linksLoaded = false;
+  renderView();
+  const { data, error } = await db.from("community_links")
+    .select("id,author_id,title,url,description,status,created_at")
+    .order("created_at", { ascending: false });
+  linksLoading = false;
+  if (error) {
+    showError(error, "Could not load community links. Run the games and links database update.");
+    if (activeView === "links") renderView();
+    return;
+  }
+  communityLinks = data;
+  linksLoaded = true;
+  if (activeView === "links") renderView();
+}
+
+function openLinkForm() {
+  const modal = showModal("Suggest a game or website", `<p class="page-description">Use a public HTTPS link. Staff review suggestions before they appear to everyone.</p>
+    <form id="community-link-form"><div class="form-field"><label for="community-link-title">Name</label><input id="community-link-title" maxlength="60" required placeholder="What is it called?" /></div>
+    <div class="form-field"><label for="community-link-url">Website link</label><input id="community-link-url" type="url" maxlength="500" required placeholder="https://example.com" /></div>
+    <div class="form-field"><label for="community-link-description">Why do you recommend it?</label><textarea id="community-link-description" maxlength="300" required placeholder="A short description for the community"></textarea></div>
+    <div class="modal-footer"><button type="button" class="secondary-button modal-cancel">Cancel</button><button class="primary-button" type="submit">Send for review</button></div></form>`);
+  $(".modal-cancel", modal).addEventListener("click", () => modal.close());
+  $("#community-link-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const url = $("#community-link-url", modal).value.trim();
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new Error("Use a regular HTTPS website link.");
+    } catch (error) {
+      return toast(error.message || "Enter a valid HTTPS link.");
+    }
+    const { error } = await db.rpc("submit_community_link", {
+      link_title: $("#community-link-title", modal).value.trim(),
+      link_url: url,
+      link_description: $("#community-link-description", modal).value.trim(),
+    });
+    if (error) return showError(error, "Could not submit this link.");
+    modal.close();
+    await loadCommunityLinks();
+    toast("Link sent to staff for review.");
+  });
+}
+
+async function reviewCommunityLink(id, decision) {
+  if (!canApprove()) return toast("Only Managers and above can review links.");
+  const { error } = await db.rpc("review_community_link", { link_id: id, decision });
+  if (error) return showError(error, "Could not review this link.");
+  await loadCommunityLinks();
+  toast(decision === "Approved" ? "Link approved." : "Link declined.");
 }
 
 async function loadTycoonStatus() {
@@ -659,6 +896,8 @@ async function runTycoonAction(action) {
       collect: "collect_tycoon_income",
       upgrade: "buy_tycoon_upgrade",
       damage: "buy_tycoon_damage_upgrade",
+      luck: "buy_tycoon_luck_upgrade",
+      reward: "buy_tycoon_reward_upgrade",
       boss: "fight_tycoon_boss",
     };
     const { data, error } = await db.rpc(rpcNames[action]);
@@ -666,6 +905,8 @@ async function runTycoonAction(action) {
     if (action === "collect") toast(`Collected ${data.toLocaleString()} coins.`);
     else if (action === "upgrade") toast("Income upgrade bought!");
     else if (action === "damage") toast("Damage upgrade bought!");
+    else if (action === "luck") toast("Lucky charm upgraded!");
+    else if (action === "reward") toast("Bounty boost upgraded!");
     else toast(data.won
       ? `${data.boss_name} defeated with ${data.damage} damage! You earned ${data.reward} coins.`
       : `${data.boss_name} held on. Your ${data.damage} damage still earned experience; try again after the cooldown.`);
@@ -749,6 +990,30 @@ function bindViewEvents() {
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
+  $$("[data-tycoon-tab]").forEach((button) => button.addEventListener("click", () => {
+    tycoonTab = button.dataset.tycoonTab;
+    renderView();
+  }));
+  $$("[data-game]").forEach((button) => button.addEventListener("click", () => {
+    if (button.dataset.game === "solitaire") {
+      if (!solitaireGame || !solitaireGame.started) startSolitaire();
+      activeGame = button.dataset.game;
+      renderView();
+    } else {
+      activeGame = null;
+      renderView();
+    }
+  }));
+  $$("[data-solitaire-action]").forEach((button) => button.addEventListener("click", () => playSolitaireAction(button.dataset.solitaireAction, button.dataset.pile)));
+  $$("[data-solitaire-card]").forEach((button) => button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    selectSolitaireCard(button.dataset.source, Number(button.dataset.index), Number(button.dataset.pile));
+  }));
+  $$("[data-solitaire-target]").forEach((target) => target.addEventListener("click", () => {
+    if (solitaireSelection && moveSolitaireSelection(target.dataset.solitaireTarget, Number(target.dataset.pile))) renderView();
+  }));
+  $$("[data-link-submit]").forEach((button) => button.addEventListener("click", openLinkForm));
+  $$("[data-link-review]").forEach((button) => button.addEventListener("click", () => reviewCommunityLink(button.dataset.linkReview, button.dataset.decision)));
   $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", () => { staffTab = button.dataset.staffTab; renderView(); }));
   $$("[data-moderate]").forEach((button) => button.addEventListener("click", () => moderate(button.dataset.user, button.dataset.moderate)));
   $$("[data-assign-rank]").forEach((button) => button.addEventListener("click", () => {

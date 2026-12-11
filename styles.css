@@ -339,4 +339,59 @@ button { color: inherit; }
 .tycoon-card button:disabled { opacity: .48; cursor: not-allowed; }
 .boss-wins { color: var(--muted); font-size: 9px; text-align: center; margin-top: 9px; }
 .tycoon-tip { margin-top: 15px; }
+.tycoon-tabs { display: flex; gap: 7px; margin: 20px 0 15px; }
+.boss-overview { display: grid; grid-template-columns: minmax(150px, auto) 1fr; gap: 18px; align-items: center; padding: 14px; border: 1px solid #2f303a; border-radius: 9px; background: #191a21; }
+.boss-overview > div:first-child { display: grid; gap: 5px; }
+.boss-overview strong { font: 600 13px "Space Grotesk"; }
+.boss-overview small { color: var(--muted); font-size: 9px; }
+.boss-tier-track { display: grid; grid-template-columns: repeat(20, minmax(5px, 1fr)); gap: 4px; }
+.boss-tier-track span { height: 7px; border-radius: 9px; background: #353640; }
+.boss-tier-track span.cleared { background: #78dfba; }
+.boss-tier-track span.current { background: #a78bfa; box-shadow: 0 0 9px #a78bfa88; }
+.boss-grid { grid-template-columns: 1fr 1fr; margin-top: 13px; }
+.upgrade-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
+.upgrade-card { min-height: 225px; }
+.mining-coming-soon { display: flex; align-items: center; gap: 14px; margin-top: 15px; padding: 16px; border: 1px dashed #50475f; border-radius: 10px; background: linear-gradient(120deg, #211e2b, #191a21); }
+.mining-icon { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 10px; color: #d3b678; background: #393222; font-size: 23px; }
+.mining-coming-soon h2 { margin: 4px 0; font: 600 14px "Space Grotesk"; }
+.mining-coming-soon p { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.coming-soon-pill { margin-left: auto; padding: 5px 7px; border: 1px solid #4d442f; border-radius: 5px; color: #d3b678; font-size: 8px; font-weight: 700; white-space: nowrap; }
+.game-catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
+.game-tile { display: flex; min-height: 190px; flex-direction: column; align-items: start; gap: 10px; padding: 15px; border: 1px solid #2f303a; border-radius: 10px; background: #191a21; color: var(--text); text-align: left; cursor: pointer; }
+.game-tile:hover { border-color: #695b8d; transform: translateY(-2px); }
+.game-tile-art { display: grid; place-items: center; width: 100%; height: 82px; border-radius: 8px; background: linear-gradient(135deg, #302a40, #20212a); font-size: 42px; }
+.game-tile strong { font: 600 13px "Space Grotesk"; }
+.game-tile small { color: var(--muted); font-size: 9px; }
+.game-tile .primary-button, .game-tile .coming-soon-pill { margin: auto 0 0; }
+.game-coming { cursor: default; }
+.game-coming:hover { border-color: #2f303a; transform: none; }
+.solitaire-actions { display: flex; gap: 7px; }
+.solitaire-board { padding: 17px; overflow-x: auto; border: 1px solid #35443e; border-radius: 12px; background: radial-gradient(ellipse at center, #21503e, #133528 75%); }
+.solitaire-top-row, .solitaire-tableau { display: grid; grid-template-columns: repeat(7, minmax(48px, 1fr)); gap: 8px; min-width: 430px; }
+.solitaire-top-row { margin-bottom: 17px; }
+.solitaire-spacer { grid-column: span 1; }
+.solitaire-slot, .solitaire-pile { position: relative; min-width: 48px; min-height: 68px; border: 1px solid #ffffff36; border-radius: 6px; background: #ffffff0d; color: #d8e6db; }
+.stock-slot { display: grid; place-items: center; padding: 0; font-size: 22px; cursor: pointer; }
+.stock-slot small { position: absolute; right: 4px; bottom: 3px; font-size: 8px; }
+.waste-slot { display: grid; place-items: start; border: 0; background: transparent; }
+.foundation-slot { display: grid; place-items: center; font: 600 19px "Space Grotesk"; color: #ffffff55; }
+.solitaire-pile { min-height: 200px; border: 0; background: transparent; }
+.empty-pile { display: grid; place-items: center; width: 48px; height: 68px; border: 1px dashed #ffffff55; border-radius: 6px; color: #ffffff66; }
+.tableau-card { height: 28px; }
+.tableau-card:last-child { height: 68px; }
+.solitaire-card { display: grid; place-items: start center; width: 48px; height: 68px; padding: 6px 3px; border: 1px solid #d5d5d5; border-radius: 6px; background: #f7f5ef; color: #22232b; font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 2px 4px #071a13aa; }
+span.solitaire-card { cursor: default; }
+.solitaire-card.red-card { color: #c6404b; }
+.solitaire-card.card-back { place-items: center; border: 2px solid #e1d7ff; background: repeating-linear-gradient(45deg, #6854a5, #6854a5 5px, #7968b4 5px, #7968b4 10px); color: #f2eaff; }
+.solitaire-card.selected { outline: 3px solid #f1cf76; transform: translateY(-3px); }
+.solitaire-help { color: var(--muted); font-size: 9px; }
+.link-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.community-link-card { display: flex; min-height: 175px; flex-direction: column; align-items: start; padding: 15px; border: 1px solid #2b2c35; border-radius: 10px; background: #191a21; }
+.community-link-card h2 { margin: 9px 0 5px; font: 600 14px "Space Grotesk"; }
+.community-link-card p { margin: 0 0 10px; color: #b9b9c5; font-size: 10px; line-height: 1.6; }
+.community-link-card > small { color: var(--muted); font-size: 8px; }
+.link-open { display: inline-block; margin-top: auto; text-decoration: none; }
+.community-link-card .application-actions { margin-top: 12px; }
 @media (max-width: 900px) { .tycoon-grid { grid-template-columns: 1fr; } .tycoon-card { min-height: 220px; } }
+@media (max-width: 900px) { .boss-grid, .upgrade-grid { grid-template-columns: 1fr; } }
+@media (max-width: 700px) { .boss-overview { grid-template-columns: 1fr; } .game-catalog, .link-grid { grid-template-columns: 1fr; } .solitaire-page .page-heading-row { gap: 11px; } .mining-coming-soon { align-items: start; flex-wrap: wrap; } .mining-coming-soon .coming-soon-pill { margin-left: 58px; } }
