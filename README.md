@@ -9,7 +9,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 3. In Supabase **Project Settings → API**, copy the Project URL and the **publishable** key (the legacy anon key is also supported) into [`config.js`](./config.js). Both values are intentionally public browser configuration. **Never** put a service-role key in the site or repository.
 4. In **Authentication → Sign In / Providers → Email**, keep the Email provider and sign-ups enabled, but turn **Confirm email** off. Supabase Auth still requires an internal email-shaped login identifier; ChatPlace generates a non-deliverable alias from each username. The site does not ask for a real email or send email.
 5. Before switching the live site to username sign-in, run [`supabase/username-password-migration.sql`](./supabase/username-password-migration.sql) in the SQL Editor. It deletes every existing account and its related messages, applications, inventory, and moderation records. Everyone will need to register again. Do not run this if you need to keep existing account data. To clear old avatar images, use **Storage → avatars** in the dashboard; Supabase blocks deleting storage files through SQL.
-6. Caleb should create a new account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+6. To enable the **Change username** profile option, run [`supabase/change-username.sql`](./supabase/change-username.sql) once in the SQL Editor.
+7. Caleb should create a new account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -30,6 +31,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 5. The public website address is `https://bennett-caleb.github.io/Chatplace/`. Anyone with the link can sign up. Do not share database admin keys.
 
 GitHub Pages serves the static frontend; Supabase hosts authentication, database, avatar storage, and Realtime chat. Before launch, make sure [`config.js`](./config.js) has the Supabase Project URL and public publishable key. These browser configuration values are not secrets. Never publish a service-role key.
+
+The site is publicly reachable, but username-only accounts have no email verification or password recovery. Keep it to a small trusted group until you add signup abuse protection and decide how members can safely recover accounts.
 
 ## Run locally
 
