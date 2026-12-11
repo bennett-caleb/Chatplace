@@ -320,6 +320,13 @@ button { color: inherit; }
 .shop-tag { color: #92dec0; background: #233a32; border-radius: 4px; padding: 2px 5px; font-size: 8px; line-height: 1.2; }
 .name-effect.stardust { text-shadow: 0 0 9px #bda2ff99; }
 .name-effect.golden-hour { text-shadow: 0 0 8px #f4c77888; }
+.tycoon-level-card { display: grid; gap: 12px; padding: 15px 17px; border: 1px solid #39334b; border-radius: 10px; background: linear-gradient(120deg, #242033, #1a1b22); }
+.tycoon-level-card > div:first-child { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.level-pill, .title-pill { border-radius: 5px; padding: 5px 7px; color: #e2d7ff; background: #38304c; font-size: 8px; font-weight: 700; letter-spacing: .5px; }
+.title-pill { color: #f0d48c; background: #3c3425; }
+.tycoon-xp-label { margin-left: auto; color: #aaa9b6; font-size: 9px; font-weight: 500; }
+.xp-track { height: 7px; overflow: hidden; border-radius: 99px; background: #30303a; }
+.xp-track span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #8b70e5, #b495ff); transition: width .25s ease; }
 .tycoon-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 24px; }
 .tycoon-card { display: flex; flex-direction: column; min-height: 250px; padding: 16px; border: 1px solid #2f303a; border-radius: 11px; background: linear-gradient(155deg, #1d1e27, #181920); }
 .tycoon-art { display: grid; place-items: center; height: 83px; margin-bottom: 15px; border: 1px solid #34313f; border-radius: 8px; background: radial-gradient(circle at 50% 80%, #353044, #24232d 70%); font-size: 34px; }

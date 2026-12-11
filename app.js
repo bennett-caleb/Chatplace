@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./config.js";
 
 const RANKS = ["Member", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Manager", "Co-Founder", "Founder"];
-const SHOP_CATEGORIES = ["All", "Tags", "Name colors", "Name effects", "Extras"];
+const SHOP_CATEGORIES = ["All", "Tags", "Titles", "Name colors", "Name effects", "Extras"];
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -37,6 +37,7 @@ let currentChannel = "general";
 let activeView = "chat";
 let selectedShopCategory = "All";
 let leaderboardFilter = "All members";
+let leaderboardMetric = "chatpoints";
 let staffTab = "Members";
 let authMode = "login";
 let authMessage = "";
@@ -200,11 +201,20 @@ async function onSession(nextSession) {
       .eq("id", session.user.id).single();
     if (error) throw error;
     profile = ownProfile;
-    if (profile.status !== "active") {
+    let accountActive = profile.status === "active";
+    if (accountActive) {
+      const { data, error: accessError } = await db.rpc("is_current_user_active");
+      if (accessError) throw accessError;
+      accountActive = data;
+    }
+    if (!accountActive) {
+      const unavailableReason = profile.status !== "active"
+        ? `Your account is ${escapeHTML(profile.status)}.`
+        : "Your account has a temporary ban. Try signing in again after it expires.";
       await closeRealtime();
       $("#app-shell").classList.add("hidden");
       $("#auth-gate").classList.remove("hidden");
-      $("#auth-content").innerHTML = `<div class="page-eyebrow">Account unavailable</div><h1 class="page-title">You can't join ChatPlace right now</h1><p class="page-description">Your account is ${escapeHTML(profile.status)}. Contact a community administrator if you believe this is a mistake.</p><button class="secondary-button auth-signout" id="blocked-signout">Sign out</button>`;
+      $("#auth-content").innerHTML = `<div class="page-eyebrow">Account unavailable</div><h1 class="page-title">You can't join ChatPlace right now</h1><p class="page-description">${unavailableReason} Contact a community administrator if you believe this is a mistake.</p><button class="secondary-button auth-signout" id="blocked-signout">Sign out</button>`;
       $("#blocked-signout").addEventListener("click", logout);
       return;
     }
@@ -288,7 +298,7 @@ function showView(view) {
     void loadTycoonStatus();
     tycoonRefreshTimer = setInterval(() => {
       if (tycoonStatus) renderView();
-    }, 30000);
+    }, 1000);
   }
 }
 
@@ -340,8 +350,8 @@ function renderMessage(message) {
   const colorItem = ownedItems.find((item) => item.effect_type === "color");
   const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
   const nameEffectClass = nameEffect?.id === "stardust" ? "stardust" : nameEffect?.id === "golden-hour" ? "golden-hour" : "";
-  const nameTag = ownedItems.find((item) => item.effect_type === "tag");
-  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTag ? `<span class="shop-tag">${escapeHTML(nameTag.name)}</span>` : ""}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time></div><div class="message-text">${formatted}</div></div></article>`;
+  const nameTags = ownedItems.filter((item) => item.effect_type === "tag").slice(0, 3);
+  return `<article class="message">${avatar(user)}<div class="message-main"><div class="message-meta"><strong class="${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</strong>${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time></div><div class="message-text">${formatted}</div></div></article>`;
 }
 
 async function loadMessages() {
@@ -449,13 +459,17 @@ function renderRightbar() {
 }
 
 function renderLeaderboard() {
+  const scoreKey = leaderboardMetric === "cash" ? "coins" : "chatpoints";
+  const scoreLabel = leaderboardMetric === "cash" ? "CASH" : "CHATPOINTS";
+  const scoreIcon = leaderboardMetric === "cash" ? "●" : "✦";
   const people = profiles.filter((person) => person.status === "active")
     .filter((person) => leaderboardFilter === "All members" || (leaderboardFilter === "Staff" ? rankLevel(person.rank) >= rankLevel("Moderator") : person.rank === "VIP"))
-    .sort((a, b) => b.chatpoints - a.chatpoints);
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">Community leaderboard</h1><p class="page-description">The people making ChatPlace feel like home. Earn chatpoints by joining the conversation.</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
+    .sort((a, b) => b[scoreKey] - a[scoreKey]);
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">A little friendly competition</div><h1 class="page-title">${leaderboardMetric === "cash" ? "Cash leaderboard" : "Community leaderboard"}</h1><p class="page-description">${leaderboardMetric === "cash" ? "See who has earned the most coins." : "The people making ChatPlace feel like home. Earn chatpoints by joining the conversation."}</p></div><button class="secondary-button" data-open-view="chat">← Back to chat</button></div>
     <div class="filter-row">${["All members", "Staff", "VIP"].map((filter) => `<button class="filter-chip ${leaderboardFilter === filter ? "active" : ""}" data-leader-filter="${filter}">${filter}</button>`).join("")}</div>
-    <div class="leaderboard-card"><div class="leaderboard-head"><span>RANK</span><span>MEMBER</span><span>COMMUNITY RANK</span><span>CHATPOINTS</span></div>
-    ${people.map((person, index) => `<div class="leaderboard-item ${person.id === profile.id ? "current-user" : ""}"><span class="table-rank">${String(index + 1).padStart(2, "0")}</span><div class="leader-person">${avatar(person)}<strong>${escapeHTML(person.username)}${person.id === profile.id ? " (you)" : ""}</strong></div><span>${rankLabel(person.rank)}</span><strong class="leader-points">✦ ${person.chatpoints.toLocaleString()}</strong></div>`).join("")}
+    <div class="filter-row">${[["chatpoints", "Chatpoints"], ["cash", "Cash"]].map(([metric, label]) => `<button class="filter-chip ${leaderboardMetric === metric ? "active" : ""}" data-leader-metric="${metric}">${label}</button>`).join("")}</div>
+    <div class="leaderboard-card"><div class="leaderboard-head"><span>RANK</span><span>MEMBER</span><span>COMMUNITY RANK</span><span>${scoreLabel}</span></div>
+    ${people.map((person, index) => `<div class="leaderboard-item ${person.id === profile.id ? "current-user" : ""}"><span class="table-rank">${String(index + 1).padStart(2, "0")}</span><div class="leader-person">${avatar(person)}<strong>${escapeHTML(person.username)}${person.id === profile.id ? " (you)" : ""}</strong></div><span>${rankLabel(person.rank)}</span><strong class="leader-points">${scoreIcon} ${person[scoreKey].toLocaleString()}</strong></div>`).join("")}
     ${people.length ? "" : '<div class="empty-state">No members in this group yet.</div>'}</div></section>`;
 }
 
@@ -585,23 +599,30 @@ function renderShop() {
 }
 
 function renderTycoon() {
-    if (!tycoonStatus) {
-      return `<section class="page-wrap"><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Collect income, upgrade your business, and take on a boss.</p><div class="empty-state">${tycoonLoading ? "Loading your tycoon…" : "Tycoon data is not available yet. Ask an administrator to finish the game setup."}</div></section>`;
-    }
-    const tickCount = Math.min(60, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 300000)));
-    const claimAmount = tickCount * tycoonStatus.income_per_tick;
-    const bossReadyAt = tycoonStatus.boss_ready_at ? new Date(tycoonStatus.boss_ready_at) : null;
-    const bossCooldown = bossReadyAt && bossReadyAt > new Date()
-      ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
-      : "Ready to fight";
-    return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Collect timed income, invest in upgrades, and challenge bosses for coin rewards.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
-      <div class="tycoon-grid">
-        <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">YOUR BUSINESS</div><h2>Corner Shop</h2><p>Level ${tycoonStatus.upgrade_level} · Earn ${tycoonStatus.income_per_tick} coins every 5 minutes, up to 5 hours of stored income.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 1 ? "disabled" : ""}>Collect ${claimAmount} coins</button></article>
-        <article class="tycoon-card"><div class="tycoon-art">⚙️</div><div class="page-eyebrow">NEXT UPGRADE</div><h2>Improve your shop</h2><p>Upgrade to level ${tycoonStatus.upgrade_level + 1} and increase your income per collection.</p><button class="secondary-button" data-tycoon-action="upgrade" ${tycoonStatus.upgrade_level >= 20 || profile.coins < tycoonStatus.upgrade_cost ? "disabled" : ""}>Upgrade · ● ${tycoonStatus.upgrade_cost}</button></article>
-        <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS CHALLENGE · LEVEL ${tycoonStatus.boss_level}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Win up to ● ${tycoonStatus.boss_reward}. Upgrades improve your odds. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins</small></article>
-      </div>
-      <div class="application-tip tycoon-tip"><strong>More to collect</strong>Earn Tycoon, Boss Slayer, and Upgrade Pro tags in the shop. Game coins and rewards are checked by the server.</div>
-      </section>`;
+  if (!tycoonStatus || tycoonStatus.level === undefined) {
+    const setupMessage = tycoonLoading
+      ? "Loading your Tycoon…"
+      : "Run the Tycoon progression database update to unlock the new upgrades and levels.";
+    return `<section class="page-wrap"><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Grow your business, build your level, and take on bosses.</p><div class="empty-state">${setupMessage}</div></section>`;
+  }
+  const elapsedSeconds = Math.min(18000, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
+  const claimAmount = elapsedSeconds * tycoonStatus.income_per_second;
+  const xpToNext = tycoonStatus.xp_to_next_level;
+  const xpProgress = xpToNext ? Math.min(100, (tycoonStatus.experience / xpToNext) * 100) : 100;
+  const bossReadyAt = tycoonStatus.boss_ready_at ? new Date(tycoonStatus.boss_ready_at) : null;
+  const bossCooldown = bossReadyAt && bossReadyAt > new Date()
+    ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
+    : "Ready to fight";
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Earn coins every second, level up, upgrade your damage, and challenge bosses.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
+    <article class="tycoon-level-card"><div><span class="level-pill">LEVEL ${tycoonStatus.level}</span><span class="title-pill">${escapeHTML(tycoonStatus.title)}</span><strong class="tycoon-xp-label">${tycoonStatus.level >= 100 ? "Max level" : `${tycoonStatus.experience} / ${xpToNext} XP`}</strong></div><div class="xp-track"><span style="width:${xpProgress}%"></span></div></article>
+    <div class="tycoon-grid">
+      <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Income upgrade ${tycoonStatus.upgrade_level} · Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to 5 hours.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
+      <article class="tycoon-card"><div class="tycoon-art">⚙️</div><div class="page-eyebrow">INCOME UPGRADE</div><h2>Improve your shop</h2><p>Upgrade ${tycoonStatus.upgrade_level + 1} will increase your coins-per-second rate.</p><button class="secondary-button" data-tycoon-action="upgrade" ${tycoonStatus.upgrade_level >= 20 || profile.coins < tycoonStatus.upgrade_cost ? "disabled" : ""}>Upgrade · ● ${tycoonStatus.upgrade_cost.toLocaleString()}</button></article>
+      <article class="tycoon-card"><div class="tycoon-art">⚔️</div><div class="page-eyebrow">DAMAGE UPGRADE</div><h2>Hit harder</h2><p>Damage level ${tycoonStatus.damage_level} · Current damage ${tycoonStatus.damage}. Each upgrade increases your damage and boss-win chance.</p><button class="secondary-button" data-tycoon-action="damage" ${tycoonStatus.damage_level >= 20 || profile.coins < tycoonStatus.damage_upgrade_cost ? "disabled" : ""}>Damage upgrade · ● ${tycoonStatus.damage_upgrade_cost.toLocaleString()}</button></article>
+      <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS CHALLENGE · LEVEL ${tycoonStatus.boss_level}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss strength: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins</small></article>
+    </div>
+    <div class="application-tip tycoon-tip"><strong>More titles and tags</strong>Level up to earn titles like Shop Owner, Tycoon, Boss Breaker, and Coin Legend. More titles are also in the shop.</div>
+    </section>`;
 }
 
 async function loadTycoonStatus() {
@@ -622,13 +643,17 @@ async function runTycoonAction(action) {
     const rpcNames = {
       collect: "collect_tycoon_income",
       upgrade: "buy_tycoon_upgrade",
+      damage: "buy_tycoon_damage_upgrade",
       boss: "fight_tycoon_boss",
     };
     const { data, error } = await db.rpc(rpcNames[action]);
     if (error) return showError(error, "Tycoon action could not be completed.");
-    if (action === "collect") toast(`Collected ${data} coins.`);
-    else if (action === "upgrade") toast("Shop upgraded!");
-    else toast(data.won ? `${data.boss_name} defeated! You earned ${data.reward} coins.` : `${data.boss_name} got away. Try again after the cooldown.`);
+    if (action === "collect") toast(`Collected ${data.toLocaleString()} coins.`);
+    else if (action === "upgrade") toast("Income upgrade bought!");
+    else if (action === "damage") toast("Damage upgrade bought!");
+    else toast(data.won
+      ? `${data.boss_name} defeated with ${data.damage} damage! You earned ${data.reward} coins.`
+      : `${data.boss_name} held on. Your ${data.damage} damage still earned experience; try again after the cooldown.`);
     try {
       await loadCommunity();
       await loadTycoonStatus();
@@ -643,14 +668,20 @@ function renderStaff() {
     <div class="command-row"><code>/help</code><span>Show commands available to your rank.</span><small>Everyone</small></div>
     <div class="command-row"><code>/me &lt;action&gt;</code><span>Share an action in the chat.</span><small>Everyone</small></div>
     <div class="command-row"><code>/rankapp</code><span>Open the rank application form.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/warn name reason</code><span>Record a warning.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/mute name 30m reason</code><span>Mute for 1 minute to 7 days; use m, h, or d.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/ban name 1d reason</code><span>Temporarily block access for up to 30 days.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/unmute name reason</code><span>Remove an active mute.</span><small>Moderator+</small></div>
+    <div class="command-row"><code>/unban name reason</code><span>Remove an active ban.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/staffnotice &lt;message&gt;</code><span>Post a staff notice to the current channel.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/announce &lt;message&gt;</code><span>Post a community announcement.</span><small>Manager+</small></div>
   </div>`;
   if (staffTab === "Logs") return `<div class="application-list">${moderationActions.length ? moderationActions.map((action) => {
     const actor = profiles.find((person) => person.id === action.actor_id)?.username || "Staff";
     const target = profiles.find((person) => person.id === action.target_id)?.username || "Member";
-    const pastTense = { warn: "warned", mute: "muted", ban: "banned", terminate: "terminated" }[action.action] || action.action;
-    return `<article class="application-card"><div class="application-card-head"><div class="application-person"><strong>${escapeHTML(actor)} ${pastTense} ${escapeHTML(target)}</strong><small>${escapeHTML(new Date(action.created_at).toLocaleString())}</small></div></div><p class="application-answer">${escapeHTML(action.reason)}</p></article>`;
+    const pastTense = { warn: "warned", mute: "muted", ban: "banned", terminate: "terminated", unmute: "unmuted", unban: "unbanned" }[action.action] || action.action;
+    const expires = action.expires_at ? ` · expires ${new Date(action.expires_at).toLocaleString()}` : "";
+    return `<article class="application-card"><div class="application-card-head"><div class="application-person"><strong>${escapeHTML(actor)} ${pastTense} ${escapeHTML(target)}</strong><small>${escapeHTML(new Date(action.created_at).toLocaleString())}${escapeHTML(expires)}</small></div></div><p class="application-answer">${escapeHTML(action.reason)}</p></article>`;
   }).join("") : '<div class="empty-state">No moderation actions yet.</div>'}</div>`;
   const people = profiles.filter((person) => person.id !== profile.id && (staffTab === "Members" ? true : person.rank === staffTab));
   return `<div class="staff-grid">${people.length ? people.map((person) => `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}</div></article>`).join("") : '<div class="empty-state">No members in this rank.</div>'}</div>`;
@@ -694,6 +725,7 @@ function bindViewEvents() {
   $$("[data-review-suggestion]").forEach((button) => button.addEventListener("click", () => reviewSuggestion(button.dataset.reviewSuggestion)));
   $$("[data-publish-update]").forEach((button) => button.addEventListener("click", openUpdateForm));
   $$("[data-leader-filter]").forEach((button) => button.addEventListener("click", () => { leaderboardFilter = button.dataset.leaderFilter; renderView(); }));
+  $$("[data-leader-metric]").forEach((button) => button.addEventListener("click", () => { leaderboardMetric = button.dataset.leaderMetric; renderView(); }));
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => runTycoonAction(button.dataset.tycoonAction)));
@@ -734,12 +766,18 @@ async function sendMessage(event) {
 }
 
 async function runCommand(raw) {
-  const [command, ...args] = raw.trim().split(/\s+/);
+  const command = raw.trim().split(/\s+/)[0].toLowerCase();
+  const args = raw.trim().split(/\s+/).slice(1);
   if (command === "/help") {
-    toast(isStaff() ? "Commands: /me, /rankapp, /staffnotice (Moderator+), /announce (Manager+)." : "Commands: /me and /rankapp.");
+    toast(isStaff()
+      ? "Commands: /me, /rankapp, /warn, /mute name 30m reason, /ban name 1d reason, /unmute, /unban, /staffnotice, /announce."
+      : "Commands: /me and /rankapp.");
     return;
   }
   if (command === "/rankapp") return openApplicationForm();
+  if (["/warn", "/mute", "/ban", "/unmute", "/unban"].includes(command)) {
+    return runModerationCommand(command, raw.trim().slice(command.length).trim());
+  }
   let content;
   if (command === "/me") {
     if (!args.length) return toast("Try /me waves hello");
@@ -758,6 +796,67 @@ async function runCommand(raw) {
   const { error } = await db.from("messages").insert({ channel: currentChannel, author_id: profile.id, content });
   if (error) return showError(error, "Command could not be posted.");
   try { await loadMessages(); renderView(); } catch (refreshError) { showError(refreshError, "Command posted but chat could not refresh."); }
+}
+
+async function runModerationCommand(command, input) {
+  if (!isStaff()) return toast("Moderation commands are for Moderators and above.");
+  const targetInput = input.startsWith("@") ? input.slice(1) : input;
+  const target = profiles
+    .filter((person) => {
+      const username = person.username.toLowerCase();
+      const normalized = targetInput.toLowerCase();
+      return normalized === username || normalized.startsWith(`${username} `);
+    })
+    .sort((a, b) => b.username.length - a.username.length)[0];
+  if (!target) return toast("Couldn't find that member. Use their exact username after the command.");
+  const remaining = targetInput.slice(target.username.length).trim();
+  const lifting = command === "/unmute" || command === "/unban";
+  const actionName = command === "/unmute" ? "mute" : command === "/unban" ? "ban" : command.slice(1);
+  let actionReason = remaining;
+  let durationMinutes;
+  if (command === "/mute" || command === "/ban") {
+    const durationMatch = remaining.match(/^(\d+)(m|h|d)\s+([\s\S]+)$/i);
+    if (!durationMatch) return toast(`Use ${command} username ${command === "/mute" ? "30m" : "1d"} reason.`);
+    const multiplier = { m: 1, h: 60, d: 1440 }[durationMatch[2].toLowerCase()];
+    durationMinutes = Number(durationMatch[1]) * multiplier;
+    actionReason = durationMatch[3].trim();
+    const maxMinutes = command === "/mute" ? 10080 : 43200;
+    if (durationMinutes < 1 || durationMinutes > maxMinutes) {
+      return toast(command === "/mute" ? "Mute duration must be from 1 minute to 7 days." : "Ban duration must be from 1 minute to 30 days.");
+    }
+  }
+  if (!actionReason) return toast(`Add a reason after ${target.username}.`);
+  const rpcName = lifting ? "lift_moderation" : command === "/mute" || command === "/ban" ? "moderate_member_for_duration" : "moderate_member";
+  const { error } = await db.rpc(rpcName, {
+    target_user_id: target.id,
+    action_name: actionName,
+    action_reason: actionReason,
+    ...(durationMinutes ? { duration_minutes: durationMinutes } : {}),
+  });
+  if (error) return showError(error, "Moderation command could not be completed.");
+  const actionLabel = command === "/warn" ? "warned"
+    : command === "/mute" ? `muted for ${durationMatchLabel(durationMinutes)}`
+    : command === "/ban" ? `temporarily banned for ${durationMatchLabel(durationMinutes)}`
+    : command === "/unmute" ? "unmuted"
+    : "unbanned";
+  try {
+    await loadCommunity();
+    const { data, error: logsError } = await db.from("moderation_actions")
+      .select("id,actor_id,target_id,action,reason,created_at,expires_at")
+      .order("created_at", { ascending: false }).limit(50);
+    if (logsError) throw logsError;
+    moderationActions = data;
+    renderView();
+    toast(`${target.username} ${actionLabel}.`);
+  } catch (refreshError) {
+    showError(refreshError, "Moderation command completed, but staff records could not refresh.");
+  }
+}
+
+function durationMatchLabel(minutes) {
+  if (minutes % 1440 === 0) return `${minutes / 1440} day${minutes === 1440 ? "" : "s"}`;
+  if (minutes % 60 === 0) return `${minutes / 60} hour${minutes === 60 ? "" : "s"}`;
+  return `${minutes} minute${minutes === 1 ? "" : "s"}`;
 }
 
 function openApplicationForm() {
@@ -811,14 +910,24 @@ async function purchaseItem(itemId) {
 async function moderate(targetId, action) {
   const target = profiles.find((person) => person.id === targetId);
   if (!target) return toast("This member is no longer available.");
+  const isTimedAction = action === "mute" || action === "ban";
+  const durations = action === "mute"
+    ? [["10", "10 minutes"], ["60", "1 hour"], ["1440", "24 hours"], ["10080", "7 days"]]
+    : [["60", "1 hour"], ["1440", "24 hours"], ["10080", "7 days"], ["43200", "30 days"]];
+  const durationField = isTimedAction
+    ? `<div class="form-field"><label for="moderation-duration">Duration</label><select id="moderation-duration">${durations.map(([minutes, label]) => `<option value="${minutes}" ${minutes === (action === "mute" ? "1440" : "10080") ? "selected" : ""}>${label}</option>`).join("")}</select></div>`
+    : "";
   const modal = showModal(`${action[0].toUpperCase()}${action.slice(1)} member`, `<p class="page-description">This action affects ${escapeHTML(target.username)}. Staff can only moderate members below their own rank.</p>
-    <form id="moderation-form"><div class="form-field"><label for="moderation-reason">Reason</label><textarea id="moderation-reason" maxlength="300" required placeholder="Community guidelines..."></textarea></div><div class="modal-footer"><button class="secondary-button modal-cancel" type="button">Cancel</button><button class="${action === "warn" ? "primary-button" : "danger-button"}" type="submit">Confirm ${action}</button></div></form>`);
+    <form id="moderation-form">${durationField}<div class="form-field"><label for="moderation-reason">Reason</label><textarea id="moderation-reason" maxlength="300" required placeholder="Community guidelines..."></textarea></div><div class="modal-footer"><button class="secondary-button modal-cancel" type="button">Cancel</button><button class="${action === "warn" ? "primary-button" : "danger-button"}" type="submit">Confirm ${action}</button></div></form>`);
   $(".modal-cancel", modal).addEventListener("click", () => modal.close());
   $("#moderation-form", modal).addEventListener("submit", async (event) => {
     event.preventDefault();
     const reason = $("#moderation-reason", modal).value.trim();
-    const { error } = await db.rpc("moderate_member", {
-      target_user_id: targetId, action_name: action, action_reason: reason,
+    const { error } = await db.rpc(isTimedAction ? "moderate_member_for_duration" : "moderate_member", {
+      target_user_id: targetId,
+      action_name: action,
+      action_reason: reason,
+      ...(isTimedAction ? { duration_minutes: Number($("#moderation-duration", modal).value) } : {}),
     });
     if (error) return showError(error, "Moderation action could not be completed.");
     modal.close();
