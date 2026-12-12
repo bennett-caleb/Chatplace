@@ -75,6 +75,7 @@ let chatControlReady = false;
 let chatLocked = false;
 let friendsFeatureReady = false;
 let messageExtensionsReady = false;
+let cosmeticEquipReady = false;
 let migrationNoticeShown = false;
 
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
@@ -275,6 +276,7 @@ async function onSession(nextSession) {
     notifications = [];
     chatLocked = false;
     chatControlReady = false;
+    cosmeticEquipReady = false;
     memberInventories = [];
     inventory = [];
     inventoryLoadedUserIds = new Set();
@@ -345,13 +347,23 @@ async function loadCommunity() {
     db.from("channels").select("slug").order("created_at", { ascending: true }),
     db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
     db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
-    db.from("inventory").select("user_id,item_id,purchased_at").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
+    db.from("inventory").select("user_id,item_id,purchased_at,equipped").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
     db.from("community_rules").select("id").eq("id", true).maybeSingle(),
     db.from("friendships").select("id,requester_id,recipient_id,status,created_at").or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`).order("created_at", { ascending: false }),
     db.from("chat_control").select("is_locked").eq("id", true).maybeSingle(),
   ]);
-  const failed = results.slice(0, 5).find((result) => result.error);
+  const failed = results.slice(0, 4).find((result) => result.error);
   if (failed) throw failed.error;
+  let ownInventoryResult = results[4];
+  cosmeticEquipReady = !ownInventoryResult.error;
+  if (ownInventoryResult.error && isMissingDatabaseFeature(ownInventoryResult.error)) {
+    cosmeticEquipReady = false;
+    ownInventoryResult = await db.from("inventory")
+      .select("user_id,item_id,purchased_at")
+      .eq("user_id", profile.id)
+      .order("purchased_at", { ascending: false });
+  }
+  if (ownInventoryResult.error) throw ownInventoryResult.error;
   const rulesResult = results[5];
   if (rulesResult.error && !isMissingDatabaseFeature(rulesResult.error)) throw rulesResult.error;
   communityUpdateReady = !rulesResult.error;
@@ -365,7 +377,7 @@ async function loadCommunity() {
   [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
   memberInventories = [
     ...memberInventories.filter((item) => item.user_id !== profile.id),
-    ...results[4].data,
+    ...ownInventoryResult.data,
   ];
   inventory = memberInventories.filter((item) => item.user_id === profile.id).map((item) => item.item_id);
   friendships = friendshipsResult.data || [];
@@ -624,6 +636,7 @@ function getMessageCosmetics() {
   const itemsById = new Map(shopItems.map((item) => [item.id, item]));
   const cosmeticsByUser = new Map();
   for (const entry of memberInventories) {
+    if (cosmeticEquipReady && !entry.equipped) continue;
     const item = itemsById.get(entry.item_id);
     if (!item) continue;
     if (!cosmeticsByUser.has(entry.user_id)) cosmeticsByUser.set(entry.user_id, []);
@@ -705,10 +718,15 @@ async function loadMessages() {
 async function loadInventoryForUsers(userIds) {
   const missingIds = [...new Set(userIds)].filter((id) => !inventoryLoadedUserIds.has(id));
   if (!missingIds.length) return;
-  const { data, error } = await db.from("inventory")
-    .select("user_id,item_id,purchased_at")
+  const loadInventory = (includeEquipped) => db.from("inventory")
+    .select(includeEquipped ? "user_id,item_id,purchased_at,equipped" : "user_id,item_id,purchased_at")
     .in("user_id", missingIds)
     .order("purchased_at", { ascending: false });
+  let { data, error } = await loadInventory(cosmeticEquipReady);
+  if (error && cosmeticEquipReady && isMissingDatabaseFeature(error)) {
+    cosmeticEquipReady = false;
+    ({ data, error } = await loadInventory(false));
+  }
   if (error) throw error;
   memberInventories.push(...data);
   missingIds.forEach((id) => inventoryLoadedUserIds.add(id));
@@ -1108,12 +1126,22 @@ function renderApplication(application) {
 
 function renderShop() {
   const items = shopItems.filter((item) => selectedShopCategory === "All" || item.category === selectedShopCategory);
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Little ways to show off a bit of your personality. Your newest name color and effect are equipped automatically. Earn gems by joining the conversation.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span></div></div>
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Equip up to three tags and one title, name color, and effect. Switch your owned cosmetics whenever you like. Earn gems by joining the conversation.</p>${cosmeticEquipReady ? "" : '<p class="field-hint">Run supabase/equip-shop-items.sql to enable cosmetic loadouts.</p>'}</div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span></div></div>
     <div class="shop-tabs">${SHOP_CATEGORIES.map((category) => `<button class="filter-chip ${selectedShopCategory === category ? "active" : ""}" data-shop-category="${category}">${category}</button>`).join("")}</div>
     <div class="shop-grid">${items.map((item) => {
-      const owned = inventory.includes(item.id);
+      const ownedItem = memberInventories.find((entry) => entry.user_id === profile.id && entry.item_id === item.id);
+      const owned = Boolean(ownedItem);
+      const equipped = cosmeticEquipReady && ownedItem?.equipped;
+      const equipable = ["Tags", "Titles", "Name colors", "Name effects"].includes(item.category);
       const currency = item.currency === "gems" ? "◆" : "●";
-      return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span><button class="buy-button ${owned ? "owned" : ""}" data-buy="${escapeHTML(item.id)}" ${owned ? "disabled" : ""}>${owned ? "Owned" : "Get item"}</button></div></article>`;
+      const action = !owned
+        ? `<button class="buy-button" data-buy="${escapeHTML(item.id)}">Get item</button>`
+        : !cosmeticEquipReady
+          ? '<button class="buy-button owned" disabled>Owned</button>'
+          : !equipable
+            ? '<button class="buy-button owned" disabled>Owned</button>'
+          : `<button class="buy-button ${equipped ? "owned" : ""}" ${equipped ? "disabled" : `data-equip="${escapeHTML(item.id)}"`}>${equipped ? "Equipped" : "Equip"}</button>`;
+      return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span>${action}</div></article>`;
     }).join("")}</div></section>`;
 }
 
@@ -1717,6 +1745,7 @@ function bindViewEvents() {
   $$("[data-leader-metric]").forEach((button) => button.addEventListener("click", () => { leaderboardMetric = button.dataset.leaderMetric; renderView(); }));
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
+  $$("[data-equip]").forEach((button) => button.addEventListener("click", () => equipShopItem(button.dataset.equip)));
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => {
     if (button.dataset.tycoonAction === "fish") void catchFish();
     else void runTycoonAction(button.dataset.tycoonAction);
@@ -2116,6 +2145,25 @@ async function purchaseItem(itemId) {
     await refreshCommunityAndView();
     toast("Item added to your collection!");
   } catch (refreshError) { showError(refreshError, "Purchase completed, but the shop could not refresh."); }
+}
+
+async function equipShopItem(itemId) {
+  if (!cosmeticEquipReady) return toast("Run supabase/equip-shop-items.sql to enable cosmetic loadouts.");
+  const { error: equipError } = await db.rpc("equip_shop_item", { item_id: itemId });
+  if (equipError) return showError(equipError, "Could not equip this item.");
+  const { data, error } = await db.from("inventory")
+    .select("user_id,item_id,purchased_at,equipped")
+    .eq("user_id", profile.id)
+    .order("purchased_at", { ascending: false });
+  if (error) return showError(error, "Item equipped, but your loadout could not refresh.");
+  memberInventories = [
+    ...memberInventories.filter((entry) => entry.user_id !== profile.id),
+    ...data,
+  ];
+  inventory = data.map((entry) => entry.item_id);
+  if (activeView === "chat") renderMessagesListInPlace();
+  else renderView();
+  toast("Your look has been updated.");
 }
 
 async function moderate(targetId, action) {

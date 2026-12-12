@@ -102,6 +102,7 @@ create table if not exists public.inventory (
   user_id uuid not null references public.profiles(id) on delete cascade,
   item_id text not null references public.shop_items(id),
   purchased_at timestamptz not null default now(),
+  equipped boolean not null default false,
   primary key (user_id, item_id)
 );
 
@@ -525,6 +526,61 @@ begin
 end
 $$;
 
+create or replace function public.equip_shop_item(item_id text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  buyer_id uuid := (select auth.uid());
+  item public.shop_items%rowtype;
+  equipped_tag_count integer;
+  oldest_tag_id text;
+begin
+  if not public.is_current_user_active() then
+    raise exception 'An active account is required.' using errcode = '42501';
+  end if;
+  perform 1 from public.profiles where id = buyer_id for update;
+  select shop_item.* into item
+  from public.inventory owned
+  join public.shop_items shop_item on shop_item.id = owned.item_id
+  where owned.user_id = buyer_id and owned.item_id = $1;
+  if not found then raise exception 'You do not own this item.'; end if;
+  if item.category not in ('Tags', 'Titles', 'Name colors', 'Name effects') then
+    raise exception 'This item cannot be equipped.';
+  end if;
+  if item.category = 'Tags' then
+    select count(*) into equipped_tag_count
+    from public.inventory owned
+    join public.shop_items shop_item on shop_item.id = owned.item_id
+    where owned.user_id = buyer_id and owned.equipped and shop_item.category = 'Tags';
+    if equipped_tag_count >= 3 and not exists (
+      select 1 from public.inventory owned
+      where owned.user_id = buyer_id and owned.item_id = item.id and owned.equipped
+    ) then
+      select owned.item_id into oldest_tag_id
+      from public.inventory owned
+      join public.shop_items shop_item on shop_item.id = owned.item_id
+      where owned.user_id = buyer_id and owned.equipped and shop_item.category = 'Tags'
+      order by owned.purchased_at, owned.item_id
+      limit 1;
+      update public.inventory owned set equipped = false
+      where owned.user_id = buyer_id and owned.item_id = oldest_tag_id;
+    end if;
+  else
+    update public.inventory owned set equipped = false
+    where owned.user_id = buyer_id and owned.equipped
+      and owned.item_id in (
+        select shop_item.id from public.shop_items shop_item
+        where shop_item.category = item.category
+      );
+  end if;
+  update public.inventory owned set equipped = true
+  where owned.user_id = buyer_id and owned.item_id = item.id;
+end
+$$;
+
 create or replace function public.purchase_shop_item(item_id text)
 returns void
 language plpgsql
@@ -555,6 +611,7 @@ begin
       + case when item.effect_type = 'gems' then coalesce(item.effect_value::integer, 0) else 0 end
     where id = buyer.id;
   insert into public.inventory (user_id, item_id) values (buyer.id, item.id);
+  perform public.equip_shop_item(item.id);
 end
 $$;
 
@@ -1059,6 +1116,7 @@ revoke all on function public.moderate_member(uuid, text, text) from public, ano
 revoke all on function public.moderate_member_for_duration(uuid, text, text, integer) from public, anon;
 revoke all on function public.lift_moderation(uuid, text, text) from public, anon;
 revoke all on function public.create_channel(text) from public, anon;
+revoke all on function public.equip_shop_item(text) from public, anon;
 revoke all on function public.purchase_shop_item(text) from public, anon;
 revoke all on function public.pay_currency(uuid, text, integer) from public, anon;
 revoke all on function public.add_tycoon_experience(uuid, integer) from public, anon, authenticated;
@@ -1083,6 +1141,7 @@ grant execute on function public.moderate_member(uuid, text, text) to authentica
 grant execute on function public.moderate_member_for_duration(uuid, text, text, integer) to authenticated;
 grant execute on function public.lift_moderation(uuid, text, text) to authenticated;
 grant execute on function public.create_channel(text) to authenticated;
+grant execute on function public.equip_shop_item(text) to authenticated;
 grant execute on function public.purchase_shop_item(text) to authenticated;
 grant execute on function public.pay_currency(uuid, text, integer) to authenticated;
 grant execute on function public.get_tycoon_status() to authenticated;

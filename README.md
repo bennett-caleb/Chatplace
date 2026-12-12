@@ -18,7 +18,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 11. Run [`supabase/community-interactions.sql`](./supabase/community-interactions.sql) after the other migrations. It adds private notifications, secure message deletion, profile bios, 50 server-managed Tycoon businesses, and more shop items. It is safe to run again after updates.
 12. Run [`supabase/community-update.sql`](./supabase/community-update.sql) after all the migrations above. It adds the Admin and Advisor ranks, 24-hour `/hi`, replies, friends, private DMs, secure DM image storage, public chat image/GIF uploads, personal chat backgrounds, editable community rules, staff chat lock controls, Fishing, 10 boss tiers, 50 additional levels on each of four Tycoon upgrade paths, 20 more Tycoon businesses, and automatic 60-message channel history. It is safe to rerun.
 13. Run [`supabase/pay-gems-update.sql`](./supabase/pay-gems-update.sql) after all other migrations. It converts existing chatpoint balances and shop prices to gems, awards gems for chat, and enables secure `/pay` transfers. It is safe to rerun.
-13. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+14. Run [`supabase/equip-shop-items.sql`](./supabase/equip-shop-items.sql) after the gems migration. It preserves current cosmetic loadouts and lets members equip owned tags, titles, name colors, and effects from the shop. It is safe to rerun.
+15. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -59,6 +60,7 @@ Open `http://localhost:8000`.
 - Founders can manually assign any rank, including Founder, to another active member. These changes are logged, and any pending rank application for that member is declined.
 - Active Moderators and higher can warn, mute, ban, or terminate lower-ranked members. Timed mutes can last 1 minute to 7 days and timed bans 1 minute to 30 days; staff can use `/unmute username reason` and `/unban username reason` to lift them early. The chat commands use durations such as `/mute username 30m reason` or `/ban username 2d reason`. Permanent bans and terminations block chat access.
 - Chat writes require an active, unmuted account, are limited to 1 message per second, and award gems in a database trigger. `/pay <member|self> <amount> <coins|gems>` transfers your own balance; each payment is limited to 1,000,000. Co-Founder and Founder ranks can grant gems to themselves.
+- Cosmetic loadouts are saved in the inventory table and changed through a server-checked equip function. Members can equip one title, one name color, one name effect, and up to three tags.
 - Advisors and above can run `/lockchat` or use the Staff Room control to pause public chat. While paused, all public channels are read-only and staff can continue in the private `#staffchat` channel; database permissions enforce both the lock and staff-only access.
 - Each channel keeps only its most recent 60 messages. Incoming realtime messages update the message list without rebuilding the composer, preserving text you are currently typing.
 - `/hi` shows a large live rank-styled greeting to everyone online. Supabase enforces one use per member every 24 hours; `/hi preview` shows your own style without using the cooldown.
