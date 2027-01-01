@@ -36,6 +36,7 @@ let profileLookupIds = new Set();
 let moderationActions = [];
 let presenceUsers = [];
 let tycoonStatus;
+let tycoonExtras = null;
 let tycoonLoading = false;
 let tycoonRefreshTimer;
 let tycoonTab = "bosses";
@@ -61,6 +62,7 @@ let chatControlSubscription;
 let dmSubscription;
 let presenceSubscription;
 let notificationSubscription;
+let emergencyControlSubscription;
 let notifications = [];
 let pendingLoad = false;
 let hiOverlayTimer;
@@ -75,6 +77,10 @@ let lastHiAnnouncementId = null;
 let communityUpdateReady = false;
 let chatControlReady = false;
 let chatLocked = false;
+let emergencyControlReady = false;
+let emergencyLocked = false;
+let emergencyReason = "";
+let emergencyTargets = [];
 let friendsFeatureReady = false;
 let messageExtensionsReady = false;
 let cosmeticEquipReady = false;
@@ -267,6 +273,10 @@ async function closeRealtime() {
     await db.removeChannel(notificationSubscription);
     notificationSubscription = null;
   }
+  if (emergencyControlSubscription) {
+    await db.removeChannel(emergencyControlSubscription);
+    emergencyControlSubscription = null;
+  }
 }
 
 async function onSession(nextSession) {
@@ -278,6 +288,11 @@ async function onSession(nextSession) {
     notifications = [];
     chatLocked = false;
     chatControlReady = false;
+    emergencyControlReady = false;
+    emergencyLocked = false;
+    emergencyReason = "";
+    emergencyTargets = [];
+    tycoonExtras = null;
     cosmeticEquipReady = false;
     memberInventories = [];
     inventory = [];
@@ -294,13 +309,42 @@ async function onSession(nextSession) {
   updateNotificationsBadge();
   pendingLoad = true;
   try {
+    const emergencyStatus = await db.rpc("get_emergency_control_status");
+    const missingEmergencyRpc = ["PGRST202", "42883"].includes(emergencyStatus.error?.code);
+    if (emergencyStatus.error && !isMissingDatabaseFeature(emergencyStatus.error) && !missingEmergencyRpc) {
+      throw emergencyStatus.error;
+    }
+    emergencyControlReady = !emergencyStatus.error && Boolean(emergencyStatus.data);
+    emergencyLocked = emergencyStatus.data?.is_locked === true;
+    emergencyReason = emergencyStatus.data?.reason || "";
+    emergencyTargets = emergencyStatus.data?.eligible_accounts || [];
+    if (emergencyLocked && emergencyControlReady) {
+      if (emergencyStatus.data.account_active !== true) {
+        await closeRealtime();
+        $("#app-shell").classList.add("hidden");
+        $("#auth-gate").classList.remove("hidden");
+        $("#auth-content").innerHTML = `<div class="page-eyebrow">Account unavailable</div><h1 class="page-title">You can't join ChatPlace right now</h1><p class="page-description">Your account is inactive or has an active ban. Contact a Founder if you believe this is a mistake.</p><button class="secondary-button auth-signout" id="blocked-signout">Sign out</button>`;
+        $("#blocked-signout").addEventListener("click", logout);
+        return;
+      }
+      if (!emergencyStatus.data.profile?.id) throw new Error("The emergency status did not include your current account.");
+      profile = { ...emergencyStatus.data.profile, chat_background: "default" };
+      $("#auth-gate").classList.add("hidden");
+      $("#app-shell").classList.remove("hidden");
+      updateWallet();
+      await subscribeEmergencyControl();
+      showView(activeView);
+      return;
+    }
     const { data: ownProfile, error } = await db.from("profiles")
       .select("id,username,avatar_url,rank,status,coins,gems")
       .eq("id", session.user.id).single();
     if (error) throw error;
     profile = { ...ownProfile, chat_background: "default" };
     let accountActive = profile.status === "active";
-    if (accountActive) {
+    if (emergencyControlReady) {
+      accountActive = emergencyStatus.data.account_active === true;
+    } else if (accountActive) {
       const { data, error: accessError } = await db.rpc("is_current_user_active");
       if (accessError) throw accessError;
       accountActive = data;
@@ -320,6 +364,7 @@ async function onSession(nextSession) {
     $("#auth-gate").classList.add("hidden");
     $("#app-shell").classList.remove("hidden");
     await loadCommunity();
+    if (emergencyControlReady) await subscribeEmergencyControl();
     await subscribePresence();
     await subscribeMessages();
     if (chatControlReady) await subscribeChatControl();
@@ -354,6 +399,7 @@ async function loadCommunity() {
     db.from("friendships").select("id,requester_id,recipient_id,status,created_at").or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`).order("created_at", { ascending: false }),
     db.from("chat_control").select("is_locked").eq("id", true).maybeSingle(),
     db.from("advisor_custom_cosmetics").select("user_id,custom_title,title_color,effect_id,effect_color"),
+    db.from("emergency_control").select("is_locked,reason,updated_at").eq("id", true).maybeSingle(),
   ]);
   const failed = results.slice(0, 3).find((result) => result.error);
   if (failed) throw failed.error;
@@ -390,6 +436,13 @@ async function loadCommunity() {
   }
   advisorCosmeticsReady = !advisorCosmeticsResult.error;
   advisorCustomCosmetics = advisorCosmeticsResult.data || [];
+  const emergencyControlResult = results[9];
+  if (emergencyControlResult.error && !isMissingDatabaseFeature(emergencyControlResult.error)) {
+    throw emergencyControlResult.error;
+  }
+  emergencyControlReady = !emergencyControlResult.error && Boolean(emergencyControlResult.data);
+  emergencyLocked = emergencyControlResult.data?.is_locked === true;
+  emergencyReason = emergencyControlResult.data?.reason || "";
   [profiles, channels, applications] = results.slice(0, 3).map((result) => result.data);
   shopItems = shopItemsResult.data;
   memberInventories = [
@@ -543,6 +596,7 @@ function updateWallet() {
 }
 
 function showView(view) {
+  if (emergencyLocked) view = "chat";
   if (view === "staff" && !isStaff()) {
     toast("The staff room is only available to staff.");
     return;
@@ -563,23 +617,23 @@ function showView(view) {
     staff: "Staff room",
     friends: "Friends & messages",
   })[view] || "ChatPlace";
-  $("#rightbar").classList.toggle("hidden", view !== "chat");
-  if (view === "suggestions") void loadSuggestions();
-  else if (view === "updates") void loadSiteUpdates();
-  else if (view === "links") void loadCommunityLinks();
-  else if (view === "friends" && friendsFeatureReady) {
+  $("#rightbar").classList.toggle("hidden", view !== "chat" || emergencyLocked);
+  if (!emergencyLocked && view === "suggestions") void loadSuggestions();
+  else if (!emergencyLocked && view === "updates") void loadSiteUpdates();
+  else if (!emergencyLocked && view === "links") void loadCommunityLinks();
+  else if (!emergencyLocked && view === "friends" && friendsFeatureReady) {
     void loadFriendships()
       .then(() => { if (activeView === "friends") renderView(); })
       .catch((error) => showError(error, "Could not load your friends."));
   }
-  else if (view === "staff" && staffTab === "Logs") {
+  else if (!emergencyLocked && view === "staff" && staffTab === "Logs") {
     void loadModerationActions()
       .then(() => { if (activeView === "staff") renderView(); })
       .catch((error) => showError(error, "Could not load moderation history."));
   }
   renderView();
-  if (view === "chat") scrollToLatest(false);
-  if (view === "tycoon") {
+  if (!emergencyLocked && view === "chat") scrollToLatest(false);
+  if (!emergencyLocked && view === "tycoon") {
     void loadTycoonStatus();
     tycoonRefreshTimer = setInterval(() => {
       if (tycoonStatus) updateTycoonClaimControl();
@@ -591,7 +645,8 @@ function updateTycoonClaimControl() {
   if (activeView !== "tycoon" || tycoonTab !== "bosses") return;
   const button = $("[data-tycoon-action='collect']");
   if (!button || !tycoonStatus) return;
-  const elapsedSeconds = Math.min(18000, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
+  const offlineLimit = tycoonExtras ? 86400 : 18000;
+  const elapsedSeconds = Math.min(offlineLimit, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
   const claimAmount = elapsedSeconds * tycoonStatus.income_per_second;
   button.disabled = claimAmount < 10;
   button.textContent = claimAmount < 10
@@ -605,7 +660,8 @@ function renderView() {
   $(".app-count").style.display = pendingCount ? "inline-block" : "none";
   $(".staff-nav").classList.toggle("hidden", !isStaff());
   const root = $("#view-root");
-  if (activeView === "chat") root.innerHTML = renderChat();
+  if (emergencyLocked) root.innerHTML = renderEmergencyLockdown();
+  else if (activeView === "chat") root.innerHTML = renderChat();
   else if (activeView === "tycoon") root.innerHTML = renderTycoon();
   else if (activeView === "games") root.innerHTML = renderGames();
   else if (activeView === "links") root.innerHTML = renderLinks();
@@ -616,9 +672,21 @@ function renderView() {
   else if (activeView === "shop") root.innerHTML = renderShop();
   else if (activeView === "staff") root.innerHTML = renderStaffPage();
   else if (activeView === "friends") root.innerHTML = renderFriends();
-  if (activeView === "chat") renderRightbar();
+  if (!emergencyLocked && activeView === "chat") renderRightbar();
   bindViewEvents();
   bindMessagesListEvents();
+}
+
+function renderEmergencyLockdown() {
+  const targets = emergencyTargets.length ? emergencyTargets : profiles
+    .filter((person) => person.status === "active" && person.id !== profile.id
+      && rankLevel(person.rank) < rankLevel(profile.rank))
+    .sort((left, right) => left.username.localeCompare(right.username));
+  const founderControls = isFounder()
+    ? `<div class="emergency-founder-controls"><button class="primary-button" type="button" data-emergency-unlock>Disable emergency lockdown</button>
+      <form class="emergency-disable-form" id="emergency-disable-form"><h2>Disable a compromised account</h2><p>Founder-only. This bans the selected lower-ranked account until a Founder reviews and unbans it.</p><label class="form-field">Account<select name="target-user" required><option value="">Choose account</option>${targets.map((person) => `<option value="${escapeHTML(person.id)}">${escapeHTML(person.username)} · ${escapeHTML(person.rank)}</option>`).join("")}</select></label><label class="form-field">Reason<textarea name="reason" maxlength="250" required placeholder="Why access is being revoked"></textarea></label><button class="danger-button" type="submit" ${targets.length ? "" : "disabled"}>Disable account</button></form></div>`
+    : '<p class="emergency-contact">A Founder has been notified. Please wait while access is restored.</p>';
+  return `<section class="page-wrap emergency-lockdown"><div class="emergency-shield" aria-hidden="true">⛨</div><div class="page-eyebrow">CHATPLACE SAFETY MODE</div><h1 class="page-title">Emergency lockdown is active</h1><p class="page-description">Chat, game actions, account changes, and other member write actions are temporarily paused. Your account is not banned; access will return when a Founder ends the lockdown.</p>${emergencyReason ? `<div class="application-tip emergency-reason"><strong>Reason</strong>${escapeHTML(emergencyReason)}</div>` : ""}${founderControls}</section>`;
 }
 
 function renderChat() {
@@ -1004,6 +1072,29 @@ async function subscribeChatControl() {
     });
 }
 
+async function subscribeEmergencyControl() {
+  if (emergencyControlSubscription) await db.removeChannel(emergencyControlSubscription);
+  emergencyControlSubscription = db.channel("chatplace-emergency-control")
+    .on("postgres_changes", {
+      event: "UPDATE", schema: "public", table: "emergency_control", filter: "id=eq.true",
+    }, (payload) => {
+      const wasLocked = emergencyLocked;
+      emergencyLocked = payload.new.is_locked === true;
+      emergencyReason = payload.new.reason || "";
+      if (wasLocked && !emergencyLocked) {
+        window.location.reload();
+        return;
+      }
+      if (activeView) renderView();
+      if (!wasLocked && emergencyLocked) toast("Emergency lockdown is active. Chat and game actions are paused.");
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        toast("Emergency status updates could not connect. Server-side protections remain active.");
+      }
+    });
+}
+
 async function subscribePresence() {
   if (presenceSubscription) await db.removeChannel(presenceSubscription);
   presenceSubscription = db.channel("chatplace-online", { config: { presence: { key: profile.id } } })
@@ -1206,7 +1297,8 @@ function renderTycoon() {
       : "Run the games-links-tycoon.sql database update to unlock the 40-tier boss path and new upgrades.";
     return `<section class="page-wrap"><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Grow your business, build your level, and take on bosses.</p><div class="empty-state">${setupMessage}</div></section>`;
   }
-  const elapsedSeconds = Math.min(18000, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
+  const offlineLimit = tycoonExtras ? 86400 : 18000;
+  const elapsedSeconds = Math.min(offlineLimit, Math.max(0, Math.floor((Date.now() - new Date(tycoonStatus.last_claim_at).getTime()) / 1000)));
   const claimAmount = elapsedSeconds * tycoonStatus.income_per_second;
   const xpToNext = tycoonStatus.xp_to_next_level;
   const xpProgress = xpToNext ? Math.min(100, (tycoonStatus.experience / xpToNext) * 100) : 100;
@@ -1214,7 +1306,7 @@ function renderTycoon() {
   const bossCooldown = bossReadyAt && bossReadyAt > new Date()
     ? `Ready in ${Math.ceil((bossReadyAt - new Date()) / 60000)} min`
     : "Ready to fight";
-  const maxUpgradeLevel = communityUpdateReady ? 70 : 20;
+  const maxUpgradeLevel = tycoonExtras?.upgrade_cap || (communityUpdateReady ? 70 : 20);
   const bossTierCount = communityUpdateReady ? 50 : 40;
   const upgrades = [
     { key: "income", level: tycoonStatus.upgrade_level, cost: tycoonStatus.upgrade_cost, max: maxUpgradeLevel, icon: "🏪", title: "Business income", text: `Earn ${tycoonStatus.income_per_second} coins per second. Next level increases income by 1 coin each second.`, action: "upgrade" },
@@ -1228,17 +1320,18 @@ function renderTycoon() {
     : '<div class="empty-state">Run community-interactions.sql to unlock the 50 businesses.</div>';
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Build your little empire</div><h1 class="page-title">ChatPlace Tycoon</h1><p class="page-description">Earn coins every second, level up, upgrade your damage, and challenge bosses.</p></div><div class="shop-balances"><span class="balance-chip">● ${profile.coins} coins</span></div></div>
     <article class="tycoon-level-card"><div><span class="level-pill">LEVEL ${tycoonStatus.level}</span><span class="title-pill">${escapeHTML(tycoonStatus.title)}</span><strong class="tycoon-xp-label">${tycoonStatus.level >= 100 ? "Max level" : `${tycoonStatus.experience} / ${xpToNext} XP`}</strong></div><div class="xp-track"><span style="width:${xpProgress}%"></span></div></article>
-    <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · ${bossTierCount} tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades · ${maxUpgradeLevel * 4} levels</button></div>
+    <div class="tycoon-tabs"><button class="filter-chip ${tycoonTab === "bosses" ? "active" : ""}" data-tycoon-tab="bosses">Bosses · ${bossTierCount} tiers</button><button class="filter-chip ${tycoonTab === "upgrades" ? "active" : ""}" data-tycoon-tab="upgrades">Upgrades · ${maxUpgradeLevel * 4} levels</button><button class="filter-chip ${tycoonTab === "pets" ? "active" : ""}" data-tycoon-tab="pets">Pets · ${tycoonExtras?.pets?.length || 0}</button></div>
     ${tycoonTab === "bosses" ? `<div class="boss-overview"><div><span class="page-eyebrow">CURRENT CHALLENGE</span><strong>Tier ${tycoonStatus.boss_level} of ${bossTierCount}</strong><small>${tycoonStatus.boss_wins} victories · next tier every 3 victories</small></div><div class="boss-tier-track">${Array.from({ length: bossTierCount }, (_, index) => `<span class="${index + 1 < tycoonStatus.boss_level ? "cleared" : index + 1 === tycoonStatus.boss_level ? "current" : ""}" title="Tier ${index + 1}"></span>`).join("")}</div></div>
       <div class="tycoon-grid boss-grid">
-        <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to 5 hours.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
+        <article class="tycoon-card business-card"><div class="tycoon-art">🏪</div><div class="page-eyebrow">PASSIVE INCOME</div><h2>Corner Shop</h2><p>Earn ${tycoonStatus.income_per_second} coins per second. Income banks for up to ${tycoonExtras ? "24 hours" : "5 hours"}.</p><button class="primary-button" data-tycoon-action="collect" ${claimAmount < 10 ? "disabled" : ""}>${claimAmount < 10 ? `Collect in ${Math.max(0, 10 - elapsedSeconds)} sec` : `Collect ${claimAmount.toLocaleString()} coins`}</button></article>
         <article class="tycoon-card boss-card"><div class="tycoon-art">🐉</div><div class="page-eyebrow">BOSS TIER ${tycoonStatus.boss_level} / ${bossTierCount}</div><h2>${escapeHTML(tycoonStatus.boss_name)}</h2><p>Your damage: ${tycoonStatus.damage} · Boss health: ${tycoonStatus.boss_health}. Win ● ${tycoonStatus.boss_reward.toLocaleString()}. ${bossCooldown}.</p><button class="danger-button" data-tycoon-action="boss" ${bossCooldown !== "Ready to fight" ? "disabled" : ""}>Challenge boss</button><small class="boss-wins">${tycoonStatus.boss_wins} boss wins · ${tycoonStatus.boss_level >= bossTierCount ? "Final tier reached!" : `${bossTierCount - tycoonStatus.boss_level} tiers remain`}</small></article>
       </div>
       <div class="application-tip tycoon-tip"><strong>Boss path</strong>Defeat bosses to earn coins and XP. Every three victories unlocks the next tier, up to ${bossTierCount}. Prepare with upgrades before each fight.</div>
-    ` : `<div class="tycoon-grid upgrade-grid">${upgrades.map((upgrade) => `<article class="tycoon-card upgrade-card"><div class="tycoon-art">${upgrade.icon}</div><div class="page-eyebrow">LEVEL ${upgrade.level} / ${upgrade.max}</div><h2>${upgrade.title}</h2><p>${upgrade.text}</p><button class="secondary-button" data-tycoon-action="${upgrade.action}" ${upgrade.level >= upgrade.max || profile.coins < upgrade.cost ? "disabled" : ""}>${upgrade.level >= upgrade.max ? "Max level" : `Upgrade · ● ${upgrade.cost.toLocaleString()}`}</button></article>`).join("")}</div>
+    ` : tycoonTab === "upgrades" ? `<div class="tycoon-grid upgrade-grid">${upgrades.map((upgrade) => `<article class="tycoon-card upgrade-card"><div class="tycoon-art">${upgrade.icon}</div><div class="page-eyebrow">LEVEL ${upgrade.level} / ${upgrade.max}</div><h2>${upgrade.title}</h2><p>${upgrade.text}</p><button class="secondary-button" data-tycoon-action="${upgrade.action}" ${upgrade.level >= upgrade.max || profile.coins < upgrade.cost ? "disabled" : ""}>${upgrade.level >= upgrade.max ? "Max level" : `Upgrade · ● ${upgrade.cost.toLocaleString()}`}</button></article>`).join("")}</div>
       <section class="business-catalog"><div class="page-heading-row"><div><div class="page-eyebrow">BUILD YOUR EMPIRE</div><h2>50 Money Makers</h2><p class="page-description">Buy businesses with coins. Each one adds passive coins per second.</p></div></div>${businessCatalog}</section>
+      ${tycoonExtras ? `<section class="tycoon-extras-grid">${tycoonExtras.vip_daily_eligible ? `<article class="tycoon-card tycoon-feature-card"><div class="tycoon-art">🎁</div><div class="page-eyebrow">VIP DAILY BONUS</div><h2>Daily reward</h2><p>VIP and higher can claim 1,000 coins and 25 gems once every 24 hours.</p><button class="secondary-button" data-tycoon-vip ${tycoonExtras.vip_daily_available ? "" : "disabled"}>${tycoonExtras.vip_daily_available ? "Claim daily reward" : "Reward already claimed"}</button></article>` : ""}<article class="tycoon-card tycoon-feature-card"><div class="tycoon-art">✦</div><div class="page-eyebrow">PERMANENT INCOME BOOST</div><h2>Prestige ${tycoonExtras.prestige_level}</h2><p>Current multiplier: ×${Number(tycoonExtras.income_multiplier).toFixed(2)}. Reach level 100 to reset your level and upgrades for a permanent bonus.</p><button class="secondary-button" data-tycoon-prestige ${tycoonStatus.level < 100 || tycoonExtras.prestige_level >= 1000 ? "disabled" : ""}>${tycoonExtras.prestige_level >= 1000 ? "Maximum prestige" : tycoonStatus.level < 100 ? `Reach level 100 · ${tycoonStatus.level}/100` : "Prestige"}</button></article></section>` : ""}
       <section class="mining-coming-soon"><div class="mining-icon">⛏</div><div><span class="page-eyebrow">COMING SOON</span><h2>Mining</h2><p>Dig for rare finds, discover new materials, and power up your Tycoon empire.</p></div><span class="coming-soon-pill">IN DEVELOPMENT</span></section>
-    `}
+    ` : `<section class="tycoon-pets"><div class="page-heading-row"><div><div class="page-eyebrow">YOUR TYCOON COMPANIONS</div><h2>Pet collection</h2><p class="page-description">Pets multiply your empire's passive coin income. Owned pets stay yours when unequipped.</p></div></div>${tycoonExtras ? `<div class="tycoon-grid pet-grid">${tycoonExtras.pets.map((pet) => `<article class="tycoon-card pet-card"><div class="tycoon-art">🐾</div><div class="page-eyebrow">${pet.owned ? pet.equipped ? "EQUIPPED" : "OWNED" : "COMPANION"}</div><h2>${escapeHTML(pet.name)}</h2><p>${escapeHTML(pet.description)} Income boost: ×${Number(pet.income_multiplier).toFixed(2)}.</p><button class="${pet.owned ? "secondary-button" : "primary-button"}" ${pet.equipped ? "disabled" : `data-pet-${pet.owned ? "equip" : "buy"}="${escapeHTML(pet.id)}" ${!pet.owned && profile.coins < pet.price ? "disabled" : ""}`}>${pet.equipped ? "Equipped" : pet.owned ? "Equip pet" : `Adopt · ● ${pet.price.toLocaleString()}`}</button></article>`).join("")}</div>` : '<div class="empty-state">Run supabase/tycoon-expansion.sql after the other migrations to unlock pets, prestige, VIP rewards, and 24-hour offline income.</div>'}</section>`}
     <div class="application-tip tycoon-tip"><strong>Level up and show off</strong>Earn XP from your business and boss fights. Unlock titles like Shop Owner, Tycoon, Boss Breaker, and Coin Legend.</div>
     </section>`;
 }
@@ -1658,17 +1751,22 @@ async function reviewCommunityLink(id, decision) {
 }
 
 async function loadTycoonStatus() {
-    if (tycoonLoading) return;
-    tycoonLoading = true;
-    const { data, error } = await db.rpc("get_tycoon_status");
-    tycoonLoading = false;
-    if (error) {
-      showError(error, "Could not load Tycoon. The database game setup may not be installed yet.");
-      if (activeView === "tycoon") renderView();
-      return;
-    }
-    tycoonStatus = data;
+  if (tycoonLoading) return;
+  tycoonLoading = true;
+  const { data, error } = await db.rpc("get_tycoon_status");
+  tycoonLoading = false;
+  if (error) {
+    showError(error, "Could not load Tycoon. The database game setup may not be installed yet.");
     if (activeView === "tycoon") renderView();
+    return;
+  }
+  tycoonStatus = data;
+  const extrasResult = await db.rpc("get_tycoon_extras");
+  if (extrasResult.error) {
+    if (isMissingDatabaseFeature(extrasResult.error) || ["PGRST202", "42883"].includes(extrasResult.error.code)) tycoonExtras = null;
+    else showError(extrasResult.error, "Could not load Tycoon pets and rewards.");
+  } else tycoonExtras = extrasResult.data;
+  if (activeView === "tycoon") renderView();
 }
 
 async function runTycoonAction(action) {
@@ -1708,6 +1806,68 @@ async function buyTycoonBusiness(businessId) {
   } catch (refreshError) {
     showError(refreshError, "Business bought, but the display could not refresh.");
   }
+}
+
+async function buyTycoonPet(petId) {
+  const { error } = await db.rpc("buy_tycoon_pet", { pet_key: petId });
+  if (error) return showError(error, "Pet purchase could not be completed.");
+  toast("Pet adopted and equipped! Its income boost is active.");
+  try {
+    await refreshOwnProfile();
+    await loadTycoonStatus();
+  } catch (refreshError) {
+    showError(refreshError, "Pet purchased, but the display could not refresh.");
+  }
+}
+
+async function equipTycoonPet(petId) {
+  const { error } = await db.rpc("equip_tycoon_pet", { pet_key: petId });
+  if (error) return showError(error, "Pet could not be equipped.");
+  try {
+    await loadTycoonStatus();
+  } catch (refreshError) {
+    showError(refreshError, "Pet equipped, but the display could not refresh.");
+  }
+}
+
+async function claimVipDailyReward() {
+  const { data, error } = await db.rpc("claim_vip_daily_reward");
+  if (error) return showError(error, "VIP daily reward could not be claimed.");
+  try {
+    await refreshOwnProfile();
+    await loadTycoonStatus();
+    toast(`VIP reward claimed: ${data.coins.toLocaleString()} coins and ${data.gems} gems.`);
+  } catch (refreshError) {
+    showError(refreshError, "Reward claimed, but the display could not refresh.");
+  }
+}
+
+function openTycoonPrestigeConfirmation() {
+  if (!tycoonStatus || tycoonStatus.level < 100) return toast("Reach level 100 before prestiging.");
+  if (tycoonExtras?.prestige_level >= 1000) return toast("Prestige is already at its maximum.");
+  const nextLevel = (tycoonExtras?.prestige_level || 0) + 1;
+  const modal = showModal("Prestige your Tycoon?", `<form id="tycoon-prestige-form">
+    <p class="emergency-confirm-copy">Prestiging resets your level, XP, and four upgrade levels to zero. Your businesses, pets, and boss victories stay. Prestige ${nextLevel} adds a permanent 25% income multiplier.</p>
+    <div class="form-field"><label for="tycoon-prestige-confirm">Type PRESTIGE to confirm</label><input id="tycoon-prestige-confirm" name="confirmation" autocomplete="off" required /></div>
+    <div class="modal-footer"><button class="secondary-button" type="button" data-modal-cancel>Keep playing</button><button class="primary-button" type="submit">Prestige</button></div>
+  </form>`, "Progress reset; permanent bonus earned");
+  $("[data-modal-cancel]", modal).addEventListener("click", () => modal.close());
+  $("#tycoon-prestige-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (new FormData(event.currentTarget).get("confirmation") !== "PRESTIGE") {
+      return toast("Type PRESTIGE exactly to confirm.");
+    }
+    const { error } = await db.rpc("prestige_tycoon");
+    if (error) return showError(error, "Prestige could not be completed.");
+    modal.close();
+    try {
+      await refreshOwnProfile();
+      await loadTycoonStatus();
+      toast(`Prestige ${nextLevel} unlocked! Your permanent income multiplier increased.`);
+    } catch (refreshError) {
+      showError(refreshError, "Prestige completed, but the display could not refresh.");
+    }
+  });
 }
 
 async function refreshOwnProfile() {
@@ -1751,13 +1911,22 @@ function renderStaff() {
     const rankAssignment = isFounder() && person.status === "active"
       ? `<div class="rank-assignment-control"><select aria-label="Assign rank to ${escapeHTML(person.username)}" data-rank-selection="${person.id}">${RANKS.map((rank) => `<option value="${escapeHTML(rank)}" ${rank === person.rank ? "selected" : ""}>${escapeHTML(rank)}</option>`).join("")}</select><button data-assign-rank="${person.id}">Set rank</button></div>`
       : "";
-    return `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}</div>${rankAssignment}</article>`;
+    const emergencyAction = isFounder() && emergencyControlReady && person.status === "active"
+      && rankLevel(person.rank) < rankLevel(profile.rank)
+      ? `<button class="danger-button" data-emergency-disable="${person.id}">Emergency disable</button>`
+      : "";
+    return `<article class="staff-card">${avatar(person)}<div class="staff-member-info"><strong>${escapeHTML(person.username)}</strong><small>${rankLabel(person.rank)} ${person.status !== "active" ? `· ${escapeHTML(person.status)}` : ""}</small></div><div class="staff-actions">${person.status === "active" ? ["warn", "mute", "ban", "terminate"].map((action) => `<button data-moderate="${action}" data-user="${person.id}">${action[0].toUpperCase()}${action.slice(1)}</button>`).join("") : ""}${emergencyAction}</div>${rankAssignment}</article>`;
   }).join("") : '<div class="empty-state">No members in this rank.</div>'}</div>`;
 }
 
 function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
-  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady && canLockChat() ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
+  const emergencyControls = isFounder()
+    ? emergencyControlReady
+      ? '<button class="danger-button" data-enable-emergency>Emergency lockdown</button>'
+      : '<small class="field-hint">Run supabase/security-emergency-controls.sql to enable emergency controls.</small>'
+    : "";
+  return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady && canLockChat() ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}${emergencyControls}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
     <div class="staff-warning"><strong>Staff note:</strong> Advisors assist the Founder. Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
     <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
@@ -1779,6 +1948,16 @@ function bindViewEvents() {
   $$("[data-open-view]").forEach((button) => button.addEventListener("click", () => showView(button.dataset.openView)));
   $$("[data-open-staffchat]").forEach((button) => button.addEventListener("click", () => { void selectChannel("staffchat"); }));
   $("[data-toggle-chat-lock]")?.addEventListener("click", () => { void toggleChatLock(); });
+  $("[data-enable-emergency]")?.addEventListener("click", openEmergencyLockdownForm);
+  $("[data-emergency-unlock]")?.addEventListener("click", openEmergencyUnlockForm);
+  $("#emergency-disable-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    void disableEmergencyMember(formData.get("target-user"), formData.get("reason"));
+  });
+  $$("[data-emergency-disable]").forEach((button) => button.addEventListener("click", () => {
+    openEmergencyDisableForm(button.dataset.emergencyDisable);
+  }));
   $$("[data-chat-action]").forEach((button) => button.addEventListener("click", async () => {
     if (button.dataset.chatAction === "invite") {
       try {
@@ -1805,6 +1984,10 @@ function bindViewEvents() {
     if (button.dataset.tycoonAction === "fish") void catchFish();
     else void runTycoonAction(button.dataset.tycoonAction);
   }));
+  $$("[data-pet-buy]").forEach((button) => button.addEventListener("click", () => { void buyTycoonPet(button.dataset.petBuy); }));
+  $$("[data-pet-equip]").forEach((button) => button.addEventListener("click", () => { void equipTycoonPet(button.dataset.petEquip); }));
+  $("[data-tycoon-vip]")?.addEventListener("click", () => { void claimVipDailyReward(); });
+  $("[data-tycoon-prestige]")?.addEventListener("click", openTycoonPrestigeConfirmation);
   $("#attach-chat-image")?.addEventListener("click", () => $("#chat-media-upload").click());
   $("#remove-chat-image")?.addEventListener("click", () => { chatMediaFile = null; renderView(); });
   $("#cancel-reply")?.addEventListener("click", () => { replyTargetId = null; renderView(); $("#message-input")?.focus(); });
@@ -1888,6 +2071,95 @@ async function refreshCommunityAndView() {
   await loadCommunity();
   if (activeView === "chat") await loadMessages();
   renderView();
+}
+
+function openEmergencyLockdownForm() {
+  if (!isFounder() || !emergencyControlReady) return toast("Emergency controls are not available.");
+  const modal = showModal("Enable emergency lockdown", `<form id="emergency-lock-form">
+    <p class="emergency-confirm-copy">This immediately pauses normal member actions across ChatPlace. You can end lockdown from this page.</p>
+    <div class="form-field"><label for="emergency-lock-reason">Reason (required)</label><textarea id="emergency-lock-reason" name="reason" maxlength="300" required placeholder="Briefly explain why lockdown is needed"></textarea></div>
+    <div class="form-field"><label for="emergency-lock-confirm">Type LOCK to confirm</label><input id="emergency-lock-confirm" name="confirmation" autocomplete="off" required /></div>
+    <div class="modal-footer"><button class="secondary-button" type="button" data-modal-cancel>Cancel</button><button class="danger-button" type="submit">Enable lockdown</button></div>
+  </form>`, "Founder-only emergency action");
+  $("[data-modal-cancel]", modal).addEventListener("click", () => modal.close());
+  $("#emergency-lock-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const reason = String(formData.get("reason") || "").trim();
+    if (formData.get("confirmation") !== "LOCK") return toast("Type LOCK exactly to confirm.");
+    if (!reason) return toast("Enter a reason before enabling lockdown.");
+    const { data, error } = await db.rpc("set_emergency_lockdown", {
+      lock_enabled: true,
+      lock_reason: reason,
+    });
+    if (error) return showError(error, "Could not enable emergency lockdown.");
+    modal.close();
+    emergencyLocked = data === true;
+    emergencyReason = reason;
+    renderView();
+    toast("Emergency lockdown enabled. Normal member actions are paused.");
+  });
+}
+
+function openEmergencyUnlockForm() {
+  if (!isFounder() || !emergencyControlReady) return toast("Emergency controls are not available.");
+  const modal = showModal("End emergency lockdown", `<form id="emergency-unlock-form">
+    <p class="emergency-confirm-copy">Normal member access will resume. Type UNLOCK to confirm.</p>
+    <div class="form-field"><label for="emergency-unlock-confirm">Confirmation</label><input id="emergency-unlock-confirm" name="confirmation" autocomplete="off" required /></div>
+    <div class="modal-footer"><button class="secondary-button" type="button" data-modal-cancel>Cancel</button><button class="primary-button" type="submit">End lockdown</button></div>
+  </form>`, "Founder-only emergency action");
+  $("[data-modal-cancel]", modal).addEventListener("click", () => modal.close());
+  $("#emergency-unlock-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    if (formData.get("confirmation") !== "UNLOCK") return toast("Type UNLOCK exactly to confirm.");
+    const { error } = await db.rpc("set_emergency_lockdown", {
+      lock_enabled: false,
+      lock_reason: null,
+    });
+    if (error) return showError(error, "Could not end emergency lockdown.");
+    modal.close();
+    emergencyLocked = false;
+    window.location.reload();
+  });
+}
+
+function openEmergencyDisableForm(userId) {
+  if (!isFounder() || !emergencyControlReady) return toast("Emergency controls are not available.");
+  const target = emergencyTargets.find((person) => person.id === userId)
+    || profiles.find((person) => person.id === userId);
+  if (!target || target.status !== "active" || rankLevel(target.rank) >= rankLevel(profile.rank)) {
+    return toast("Choose an active lower-ranked account.");
+  }
+  const modal = showModal(`Disable ${escapeHTML(target.username)}?`, `<form id="emergency-disable-modal-form">
+    <p class="emergency-confirm-copy">This immediately bans the account and records the action. It does not delete the account or its data.</p>
+    <div class="form-field"><label for="emergency-disable-reason">Reason (required)</label><textarea id="emergency-disable-reason" name="reason" maxlength="250" required placeholder="Why access is being revoked"></textarea></div>
+    <div class="modal-footer"><button class="secondary-button" type="button" data-modal-cancel>Cancel</button><button class="danger-button" type="submit">Disable account</button></div>
+  </form>`, "Founder-only compromised account response");
+  $("[data-modal-cancel]", modal).addEventListener("click", () => modal.close());
+  $("#emergency-disable-modal-form", modal).addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const reason = String(new FormData(event.currentTarget).get("reason") || "").trim();
+    if (!reason) return toast("Enter a reason before disabling the account.");
+    await disableEmergencyMember(userId, reason, modal);
+  });
+}
+
+async function disableEmergencyMember(userId, reason, modal = null) {
+  if (!isFounder() || !emergencyControlReady) return toast("Emergency controls are not available.");
+  const { error } = await db.rpc("emergency_disable_member", {
+    target_user_id: userId,
+    action_reason: String(reason || "").trim(),
+  });
+  if (error) return showError(error, "Could not disable the account.");
+  if (modal) modal.close();
+  const { data, error: statusError } = await db.rpc("get_emergency_control_status");
+  if (statusError) return showError(statusError, "Account disabled, but the emergency target list could not refresh.");
+  emergencyTargets = data?.eligible_accounts || [];
+  const target = profiles.find((person) => person.id === userId);
+  if (target) target.status = "banned";
+  renderView();
+  toast("Account disabled and recorded in the emergency audit log.");
 }
 
 async function toggleChatLock() {
