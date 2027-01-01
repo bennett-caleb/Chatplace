@@ -293,7 +293,11 @@ button { color: inherit; }
 .rank-assignment-control { flex: 1 0 100%; display: flex; justify-content: end; gap: 5px; }
 .rank-assignment-control select { min-width: 0; max-width: 150px; border: 1px solid #373842; border-radius: 5px; padding: 5px 7px; background: #22232b; color: #d6d6df; font-size: 8px; }
 .rank-assignment-control button { border: 1px solid #48405f; border-radius: 5px; padding: 5px 7px; background: #2b2737; color: #d6c9ff; font-size: 8px; cursor: pointer; }
+.command-reference-heading { margin-bottom: 14px; }
+.command-reference-heading h2 { margin: 5px 0; font: 600 16px "Space Grotesk"; }
+.command-reference-heading p { margin: 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
 .command-list { display: grid; gap: 8px; }
+.command-reference-note { margin-top: 14px; }
 .command-row { padding: 11px 13px; border: 1px solid #2d2e37; background: #191a21; border-radius: 8px; display: grid; grid-template-columns: 130px 1fr auto; gap: 12px; align-items: center; }
 .command-row code { color: #c9b8ff; font-size: 10px; }
 .command-row span { color: #aaaab5; font-size: 9px; }
