@@ -1,6 +1,6 @@
 # ChatPlace
 
-ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, replies, image/GIF sharing, private messages, friends, rank applications, a shop, a server-backed Tycoon game, fishing, memory match, Klondike Solitaire, community links and boards, and staff tools. New accounts can register from the public link and start as Members.
+ChatPlace is a browser-based community chat with username-and-password sign-in, live messages, replies, image/GIF sharing, private messages, friends, rank applications, a shop, and a server-backed Tycoon game with separate Bosses, Upgrades, and Pets areas. It also includes fishing, memory match, Klondike Solitaire, community links and boards, and staff tools. New accounts can register from the public link and start as Members.
 
 ## Set up the backend
 
@@ -20,7 +20,8 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
 13. Run [`supabase/pay-gems-update.sql`](./supabase/pay-gems-update.sql) after all other migrations. It converts existing chatpoint balances and shop prices to gems, awards gems for chat, and enables secure `/pay` transfers. It is safe to rerun.
 14. Run [`supabase/equip-shop-items.sql`](./supabase/equip-shop-items.sql) after the gems migration. It preserves current cosmetic loadouts and lets members equip owned tags, titles, name colors, and effects from the shop. It is safe to rerun.
 15. Run [`supabase/advisor-cosmetics.sql`](./supabase/advisor-cosmetics.sql) after `community-update.sql` and `equip-shop-items.sql`. It adds Advisor+ exclusive shop cosmetics and secure personal title/effect customization.
-16. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
+16. Run [`supabase/tycoon-expansion.sql`](./supabase/tycoon-expansion.sql) after `community-update.sql`, `community-interactions.sql`, and `games-links-tycoon.sql`. It adds pets, prestige, VIP daily rewards, 24-hour offline income, and more upgrade levels. It is safe to rerun.
+17. Caleb should create an account with the username `Caleb Bennett`. Promote that profile once in the SQL Editor:
 
    ```sql
    update public.profiles
@@ -31,6 +32,9 @@ ChatPlace is a browser-based community chat with username-and-password sign-in, 
    ```
 
    This privileged bootstrap step is intentionally not exposed in the public app. Afterward, Manager and higher ranks approve rank applications, while only Founders can manually assign ranks. Rank permissions are enforced by database functions and row-level security, not client-side checks.
+18. After all other migrations and after promoting Caleb to Founder, run [`supabase/security-emergency-controls.sql`](./supabase/security-emergency-controls.sql) last. It adds database-enforced emergency lockdown, live status updates, and Founder-only account disabling. Rerun it after any future migration that replaces `is_current_user_active()` or changes the profile/storage policies. Do not apply it before the other migrations.
+
+   To restore a disabled member, a Founder can use the existing unban tooling after verifying the account is secure. Emergency disable blocks ChatPlace database/app actions; it does not revoke the Supabase Auth session. If a Founder or Supabase owner account is compromised, secure or disable that account from Supabase Dashboard and rotate its credentials/MFA there.
 
 ## Publish a public link with GitHub Pages
 
@@ -64,6 +68,7 @@ Open `http://localhost:8000`.
 - Cosmetic loadouts are saved in the inventory table and changed through a server-checked equip function. Members can equip one title, one name color, one name effect, and up to three tags.
 - Advisors and higher can save a personal title, title color, name-effect style, and effect color. The SQL function enforces rank eligibility, and the shop includes additional Advisor+ exclusive titles and effects.
 - Advisors and above can run `/lockchat` or use the Staff Room control to pause public chat. While paused, all public channels are read-only and staff can continue in the private `#staffchat` channel; database permissions enforce both the lock and staff-only access.
+- Founders can enable emergency lockdown from the Staff Room with a required reason and explicit confirmation. During lockdown, normal member writes are blocked by database checks; authenticated members see a read-only safety notice, while Founders can unlock the site or disable a compromised lower-ranked account. Disabling an account bans it and writes an audit record but does not delete data or revoke its Supabase Auth session.
 - Each channel keeps only its most recent 60 messages. Incoming realtime messages update the message list without rebuilding the composer, preserving text you are currently typing.
 - `/hi` shows a large live rank-styled greeting to everyone online. Supabase enforces one use per member every 24 hours; `/hi preview` shows your own style without using the cooldown.
 - Replying to a message shows a quoted preview in the thread. Chat only follows new messages if you were already near the bottom, so sending while reading older messages preserves your position.
@@ -76,9 +81,10 @@ Open `http://localhost:8000`.
 - Members can write a 280-character public bio and view profiles by selecting a member's name in chat.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
 - Shop purchases and currency changes happen transactionally in the database.
-- Tycoon income accrues every second (capped at 5 hours). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes gems and coins.
-- Tycoon has 50 boss tiers, with separate income, damage, luck, and reward upgrades. Each upgrade path has 70 levels. Mining is marked as coming soon.
+- Tycoon income accrues every second (capped at 5 hours, or 24 hours with the optional expansion). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes gems and coins.
+- Tycoon has 50 boss tiers, with separate income, damage, luck, and reward upgrades. Each path has 70 levels, or 170 with the optional expansion. Mining is marked as coming soon.
 - Tycoon also has 50 coin-purchased businesses. Business ownership, purchases, and passive income settlement are handled by server-side database functions.
+- Tycoon has separate Bosses, Upgrades, and Pets tabs. The optional expansion migration adds coin-purchased income-boosting pets, permanent prestige multipliers, VIP+ daily rewards, 24-hour offline income, and 170 levels for each upgrade path.
 - The shop includes additional collectible tags and titles, name colors, and animated name effects. Reduced-motion preferences disable animations.
 - Games includes browser-playable Klondike Solitaire, Fishing for server-awarded coins, and Memory Match. Members can suggest HTTPS game or website links; Managers and above review them before publication.
 - Members can submit suggestions; Managers and above review them and publish updates visible to the community.

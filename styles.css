@@ -180,6 +180,16 @@ button { color: inherit; }
 .page-title { font: 600 25px "Space Grotesk"; margin: 8px 0 7px; letter-spacing: -.7px; }
 .page-description { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 0; }
 .page-heading-row { display: flex; justify-content: space-between; align-items: end; gap: 18px; margin-bottom: 25px; }
+.emergency-lockdown { max-width: 760px; padding-top: clamp(42px, 12vh, 120px); text-align: center; }
+.emergency-shield { display: grid; place-items: center; width: 58px; height: 58px; margin: 0 auto 18px; border: 1px solid #6b424b; border-radius: 18px; background: radial-gradient(circle, #482a34, #211d25 75%); color: #ffb4bc; font-size: 31px; box-shadow: 0 0 38px #dc65721c; }
+.emergency-lockdown > .page-description { max-width: 520px; margin: 0 auto; }
+.emergency-reason { max-width: 500px; margin: 20px auto; text-align: left; }
+.emergency-founder-controls { display: grid; gap: 15px; max-width: 510px; margin: 25px auto 0; }
+.emergency-founder-controls > .primary-button { justify-self: center; }
+.emergency-disable-form { padding: 18px; border: 1px solid #39333b; border-radius: 12px; background: #191a21; text-align: left; }
+.emergency-disable-form h2 { margin: 0 0 6px; font: 600 15px "Space Grotesk"; }
+.emergency-disable-form > p, .emergency-contact, .emergency-confirm-copy { color: var(--muted); font-size: 10px; line-height: 1.7; }
+.emergency-disable-form .form-field { margin-top: 13px; }
 .primary-button, .secondary-button, .danger-button { border: 0; border-radius: 7px; padding: 9px 13px; font-size: 10px; font-weight: 600; cursor: pointer; }
 .primary-button { background: #9273e8; color: white; }
 .secondary-button { background: #252630; border: 1px solid #363741; color: #dbdbe3; }
@@ -492,6 +502,12 @@ button { color: inherit; }
 .boss-grid { grid-template-columns: 1fr 1fr; margin-top: 13px; }
 .upgrade-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 0; }
 .upgrade-card { min-height: 225px; }
+.tycoon-extras-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+.tycoon-feature-card { min-height: 220px; }
+.pet-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pet-card { min-height: 245px; }
+.tycoon-pets { margin-top: 3px; }
+.tycoon-pets .page-heading-row { margin-bottom: 12px; }
 .mining-coming-soon { display: flex; align-items: center; gap: 14px; margin-top: 15px; padding: 16px; border: 1px dashed #50475f; border-radius: 10px; background: linear-gradient(120deg, #211e2b, #191a21); }
 .mining-icon { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 10px; color: #d3b678; background: #393222; font-size: 23px; }
 .mining-coming-soon h2 { margin: 4px 0; font: 600 14px "Space Grotesk"; }
@@ -535,7 +551,7 @@ span.solitaire-card { cursor: default; }
 .community-link-card .application-actions { margin-top: 12px; }
 @media (max-width: 900px) { .tycoon-grid { grid-template-columns: 1fr; } .tycoon-card { min-height: 220px; } }
 @media (max-width: 900px) { .boss-grid, .upgrade-grid { grid-template-columns: 1fr; } }
-@media (max-width: 700px) { .boss-overview { grid-template-columns: 1fr; } .game-catalog, .link-grid { grid-template-columns: 1fr; } .solitaire-page .page-heading-row { gap: 11px; } .mining-coming-soon { align-items: start; flex-wrap: wrap; } .mining-coming-soon .coming-soon-pill { margin-left: 58px; } }
+@media (max-width: 700px) { .boss-overview { grid-template-columns: 1fr; } .game-catalog, .link-grid, .tycoon-extras-grid, .pet-grid { grid-template-columns: 1fr; } .solitaire-page .page-heading-row { gap: 11px; } .mining-coming-soon { align-items: start; flex-wrap: wrap; } .mining-coming-soon .coming-soon-pill { margin-left: 58px; } }
 @media (hover: none) { .message-reply { opacity: 1; } }
 @media (max-width: 520px) {
   .friend-card { align-items: flex-start; flex-wrap: wrap; }
