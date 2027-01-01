@@ -89,6 +89,7 @@ let migrationNoticeShown = false;
 const isStaff = () => rankLevel(profile?.rank) >= rankLevel("Moderator");
 const canApprove = () => rankLevel(profile?.rank) >= rankLevel("Manager");
 const isFounder = () => profile?.rank === "Founder";
+const canViewCommandReference = () => rankLevel(profile?.rank) >= rankLevel("Co-Founder");
 const canLockChat = () => rankLevel(profile?.rank) >= rankLevel("Advisor");
 const canSendCurrentChannel = () => currentChannel === "staffchat" ? isStaff() : !chatLocked;
 
@@ -1883,13 +1884,16 @@ async function refreshOwnProfile() {
 }
 
 function renderStaff() {
-  if (staffTab === "Commands") return `<div class="command-list">
+  if (staffTab === "Commands") {
+    if (!canViewCommandReference()) return '<div class="empty-state">The command reference is available to Co-Founder and Founder ranks.</div>';
+    return `<section class="command-reference"><div class="command-reference-heading"><div class="page-eyebrow">Co-Founder and Founder</div><h2>Staff command reference</h2><p>Use these in chat. Server-side rank checks still apply to every protected command.</p></div><div class="command-list">
     <div class="command-row"><code>/help</code><span>Show commands available to your rank.</span><small>Everyone</small></div>
     <div class="command-row"><code>/me &lt;action&gt;</code><span>Share an action in the chat.</span><small>Everyone</small></div>
     <div class="command-row"><code>/hi</code><span>Show a giant rank-styled greeting to everyone. Once every 24 hours.</span><small>Everyone</small></div>
     <div class="command-row"><code>/hi preview</code><span>Preview your greeting without using the cooldown.</span><small>Everyone</small></div>
     <div class="command-row"><code>/rankapp</code><span>Open the rank application form.</span><small>Everyone</small></div>
-    <div class="command-row"><code>/pay member amount coins|gems</code><span>Transfer your own currency. Use self to grant gems at Co-Founder rank or higher.</span><small>Everyone / Co-Founder+ self-gems</small></div>
+    <div class="command-row"><code>/pay member amount coins|gems</code><span>Transfer your own currency to a member.</span><small>Everyone</small></div>
+    <div class="command-row"><code>/pay self 100 gems</code><span>Example self-gem grant. Co-Founder+ can use this command; the database validates the amount.</span><small>Co-Founder+</small></div>
     <div class="command-row"><code>/warn name reason</code><span>Record a warning.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/mute name 30m reason</code><span>Mute for 1 minute to 7 days; use m, h, or d.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/ban name 1d reason</code><span>Temporarily block access for up to 30 days.</span><small>Moderator+</small></div>
@@ -1898,7 +1902,8 @@ function renderStaff() {
     <div class="command-row"><code>/lockchat</code><span>Pause or resume public chat. Staff can still use #staffchat.</span><small>Advisor+</small></div>
     <div class="command-row"><code>/staffnotice &lt;message&gt;</code><span>Post a staff notice to the current channel.</span><small>Moderator+</small></div>
     <div class="command-row"><code>/announce &lt;message&gt;</code><span>Post a community announcement.</span><small>Manager+</small></div>
-  </div>`;
+  </div><div class="application-tip command-reference-note"><strong>Emergency controls</strong>Emergency lockdown and compromised-account disable are Founder-only actions in the Staff Room controls; they are not chat slash commands.</div></section>`;
+  }
   if (staffTab === "Logs") return `<div class="application-list">${moderationActions.length ? moderationActions.map((action) => {
     const actor = profiles.find((person) => person.id === action.actor_id)?.username || "Staff";
     const target = profiles.find((person) => person.id === action.target_id)?.username || "Member";
@@ -1921,6 +1926,7 @@ function renderStaff() {
 
 function renderStaffPage() {
   const pending = applications.filter((application) => application.status === "Pending").length;
+  const staffTabs = ["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder", "Founder", ...(canViewCommandReference() ? ["Commands"] : []), "Logs"];
   const emergencyControls = isFounder()
     ? emergencyControlReady
       ? '<button class="danger-button" data-enable-emergency>Emergency lockdown</button>'
@@ -1928,7 +1934,7 @@ function renderStaffPage() {
     : "";
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Private · staff only</div><h1 class="page-title">Staff room</h1><p class="page-description">Look after the community and keep things welcoming.</p></div><div class="chat-head-actions">${chatControlReady && canLockChat() ? `<button class="${chatLocked ? "danger-button" : "secondary-button"}" data-toggle-chat-lock>${chatLocked ? "Resume public chat" : "Pause public chat"}</button>` : ""}${emergencyControls}<button class="secondary-button" data-open-view="applications">Applications ${pending ? `(${pending})` : ""} →</button></div></div>
     <div class="staff-warning"><strong>Staff note:</strong> Advisors assist the Founder. Moderation and rank permissions are enforced by Supabase policies and database functions. Only Founders can manually assign ranks.</div>
-    <div class="staff-tabs">${["Members", "Homie", "Right Hand Man", "GF", "VIP", "Moderator", "Admin", "Manager", "Advisor", "Co-Founder", "Founder", "Commands", "Logs"].map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
+    <div class="staff-tabs">${staffTabs.map((tab) => `<button class="filter-chip ${staffTab === tab ? "active" : ""}" data-staff-tab="${tab}">${tab}</button>`).join("")}</div>
     ${renderStaff()}</section>`;
 }
 
@@ -2051,6 +2057,9 @@ function bindViewEvents() {
   $$("[data-link-submit]").forEach((button) => button.addEventListener("click", openLinkForm));
   $$("[data-link-review]").forEach((button) => button.addEventListener("click", () => reviewCommunityLink(button.dataset.linkReview, button.dataset.decision)));
   $$("[data-staff-tab]").forEach((button) => button.addEventListener("click", async () => {
+    if (button.dataset.staffTab === "Commands" && !canViewCommandReference()) {
+      return toast("The command reference is available to Co-Founder and Founder ranks.");
+    }
     staffTab = button.dataset.staffTab;
     if (staffTab === "Logs") {
       try { await loadModerationActions(); }

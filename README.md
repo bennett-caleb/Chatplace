@@ -80,6 +80,7 @@ Open `http://localhost:8000`.
 - Private notifications are generated for moderation actions and reviewed rank applications, and are delivered live while members are online.
 - Members can write a 280-character public bio and view profiles by selecting a member's name in chat.
 - `/staffnotice` requires Moderator rank or higher; `/announce` requires Manager rank or higher, with matching server-side checks.
+- The Staff Room command reference is shown to Co-Founder and Founder ranks. It documents the current slash commands; emergency lockdown and compromised-account disabling remain Founder-only Staff Room controls.
 - Shop purchases and currency changes happen transactionally in the database.
 - Tycoon income accrues every second (capped at 5 hours, or 24 hours with the optional expansion). Upgrades increase income and boss damage; levels and XP unlock titles. Upgrade purchases, level progression, and cooldown-limited boss rewards are validated and credited by Supabase, not the browser. The leaderboard includes gems and coins.
 - Tycoon has 50 boss tiers, with separate income, damage, luck, and reward upgrades. Each path has 70 levels, or 170 with the optional expansion. Mining is marked as coming soon.
