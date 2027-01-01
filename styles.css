@@ -234,6 +234,13 @@ button { color: inherit; }
 .update-badge { color: #d5c9ff; background: #2a2637; }
 .shop-balances { display: flex; gap: 8px; }
 .balance-chip { background: #20212a; border: 1px solid #32333d; border-radius: 7px; padding: 7px 9px; color: #d4d3dd; font-size: 9px; }
+.advisor-cosmetics-editor { padding: 17px; margin-bottom: 18px; border: 1px solid #45405c; border-radius: 10px; background: linear-gradient(125deg, #242033, #191a22); }
+.advisor-cosmetics-editor h2 { margin: 5px 0; font: 600 17px "Space Grotesk"; }
+.advisor-cosmetics-editor .page-description { margin: 0 0 14px; }
+.advisor-cosmetics-fields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.advisor-cosmetics-fields .form-field { min-width: 0; margin: 0; }
+.advisor-cosmetics-fields input[type="color"] { width: 100%; min-height: 34px; padding: 3px; border: 1px solid #383944; border-radius: 6px; background: #20212a; }
+.rank-exclusive { align-self: flex-start; margin: 0 0 6px; padding: 4px 6px; border: 1px solid #5b4e79; border-radius: 5px; background: #302941; color: #d3c3ff; font-size: 8px; font-weight: 700; }
 .shop-tabs { display: flex; gap: 7px; border-bottom: 1px solid #2b2c35; padding-bottom: 11px; margin-bottom: 16px; }
 .shop-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; }
 .business-catalog { margin-top: 24px; }
@@ -433,9 +440,24 @@ button { color: inherit; }
 .name-effect.electric { text-shadow: 0 0 5px #fff28a, 0 0 12px #ffd43b; }
 .name-effect.shadow { text-shadow: 2px 2px 4px #000, 0 0 10px #8d78c8; }
 .name-effect.rainbow { animation: rainbow-glow 3s linear infinite; }
+.name-effect.advisor-aura, .name-effect.void-flare { position: relative; z-index: 0; display: inline-block; padding: 1px 5px; border-radius: 999px; isolation: isolate; }
+.name-effect.advisor-aura { text-shadow: 0 0 7px #e6d8ff, 0 0 17px var(--name-effect-color, #9d68ff), 0 0 28px #9d68ff; animation: advisor-aura-pulse 1.8s ease-in-out infinite alternate; }
+.name-effect.void-flare { text-shadow: 0 0 7px #d4cbff, 0 0 17px var(--name-effect-color, #7864ff), 0 0 28px #4726a8; animation: void-flare-pulse 2.2s ease-in-out infinite alternate; }
+.name-effect.advisor-aura::before, .name-effect.void-flare::before { content: ""; position: absolute; z-index: -1; inset: -5px -9px; border-radius: inherit; filter: blur(8px); opacity: .48; pointer-events: none; }
+.name-effect.advisor-aura::before { background: radial-gradient(ellipse, var(--name-effect-color, #b995ff) 0%, #9d68ff88 42%, transparent 76%); animation: advisor-aura-bloom 2.4s ease-in-out infinite alternate; }
+.name-effect.void-flare::before { background: radial-gradient(ellipse, var(--name-effect-color, #7864ff) 0%, #351b9988 43%, transparent 76%); animation: void-flare-bloom 2s ease-in-out infinite alternate; }
+.name-effect.advisor-aura::after, .name-effect.void-flare::after { content: ""; position: absolute; z-index: -1; inset: -2px -6px; border: 1px solid; border-radius: inherit; pointer-events: none; }
+.name-effect.advisor-aura::after { border-color: #d7c3ff88; box-shadow: 0 0 9px #b58aff99, inset 0 0 6px #b58aff55; animation: advisor-aura-ring 3.2s ease-in-out infinite; }
+.name-effect.void-flare::after { border-color: #a99aff88; box-shadow: 0 0 10px #7056ffbb, inset 0 0 7px #5235c477; animation: void-flare-ring 2.7s ease-in-out infinite; }
 @keyframes fire-flicker { from { filter: brightness(.9); } to { filter: brightness(1.25); } }
 @keyframes glitch-pulse { 50% { text-shadow: -2px 1px #ff4d9d, 2px -1px #4de7ff; } }
 @keyframes neon-pulse { from { filter: brightness(.85); } to { filter: brightness(1.35); } }
+@keyframes advisor-aura-pulse { from { filter: brightness(.9); } to { filter: brightness(1.3); } }
+@keyframes void-flare-pulse { from { filter: brightness(.8); } to { filter: brightness(1.4); } }
+@keyframes advisor-aura-bloom { from { transform: scale(.88); opacity: .3; } to { transform: scale(1.15); opacity: .7; } }
+@keyframes void-flare-bloom { from { transform: scale(.82); opacity: .35; } to { transform: scale(1.18); opacity: .76; } }
+@keyframes advisor-aura-ring { 50% { opacity: .45; box-shadow: 0 0 15px #b58affcc, inset 0 0 9px #b58aff88; } }
+@keyframes void-flare-ring { 50% { opacity: .35; box-shadow: 0 0 17px #7056ffdd, inset 0 0 11px #5235c4aa; } }
 @keyframes rainbow-glow {
   0% { text-shadow: 0 0 8px #ff6b6b; }
   33% { text-shadow: 0 0 8px #ffd166; }
@@ -522,9 +544,13 @@ span.solitaire-card { cursor: default; }
   .dm-composer textarea { flex-basis: 100%; }
   .chat-head-actions button { padding: 6px; font-size: 9px; }
   .reply-composer span { max-width: calc(100vw - 120px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .advisor-cosmetics-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .name-effect.fire, .name-effect.glitch, .name-effect.neon-pulse, .name-effect.rainbow { animation: none; }
+  .name-effect.fire, .name-effect.glitch, .name-effect.neon-pulse, .name-effect.rainbow,
+  .name-effect.advisor-aura, .name-effect.void-flare,
+  .name-effect.advisor-aura::before, .name-effect.advisor-aura::after,
+  .name-effect.void-flare::before, .name-effect.void-flare::after { animation: none; }
   .hi-announcement, .hi-card { animation: none; }
 }
 

@@ -28,6 +28,8 @@ let linksLoading = false;
 let messages = [];
 let shopItems = [];
 let inventory = [];
+let advisorCustomCosmetics = [];
+let advisorCosmeticsReady = false;
 let memberInventories = [];
 let inventoryLoadedUserIds = new Set();
 let profileLookupIds = new Set();
@@ -346,14 +348,22 @@ async function loadCommunity() {
     db.from("profiles").select("id,username,avatar_url,rank,status,coins,gems").order("gems", { ascending: false }),
     db.from("channels").select("slug").order("created_at", { ascending: true }),
     db.from("rank_applications").select("id,applicant_id,desired_rank,answer,status,created_at,reviewer_id").order("created_at", { ascending: false }),
-    db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value").eq("active", true),
+    db.from("shop_items").select("id,name,description,category,price,currency,icon,effect_type,effect_value,required_rank").eq("active", true),
     db.from("inventory").select("user_id,item_id,purchased_at,equipped").eq("user_id", profile.id).order("purchased_at", { ascending: false }),
     db.from("community_rules").select("id").eq("id", true).maybeSingle(),
     db.from("friendships").select("id,requester_id,recipient_id,status,created_at").or(`requester_id.eq.${profile.id},recipient_id.eq.${profile.id}`).order("created_at", { ascending: false }),
     db.from("chat_control").select("is_locked").eq("id", true).maybeSingle(),
+    db.from("advisor_custom_cosmetics").select("user_id,custom_title,title_color,effect_id,effect_color"),
   ]);
-  const failed = results.slice(0, 4).find((result) => result.error);
+  const failed = results.slice(0, 3).find((result) => result.error);
   if (failed) throw failed.error;
+  let shopItemsResult = results[3];
+  if (shopItemsResult.error && isMissingDatabaseFeature(shopItemsResult.error)) {
+    shopItemsResult = await db.from("shop_items")
+      .select("id,name,description,category,price,currency,icon,effect_type,effect_value")
+      .eq("active", true);
+  }
+  if (shopItemsResult.error) throw shopItemsResult.error;
   let ownInventoryResult = results[4];
   cosmeticEquipReady = !ownInventoryResult.error;
   if (ownInventoryResult.error && isMissingDatabaseFeature(ownInventoryResult.error)) {
@@ -374,7 +384,14 @@ async function loadCommunity() {
   if (chatControlResult.error && !isMissingDatabaseFeature(chatControlResult.error)) throw chatControlResult.error;
   chatControlReady = !chatControlResult.error;
   chatLocked = chatControlResult.data?.is_locked === true;
-  [profiles, channels, applications, shopItems] = results.slice(0, 4).map((result) => result.data);
+  const advisorCosmeticsResult = results[8];
+  if (advisorCosmeticsResult.error && !isMissingDatabaseFeature(advisorCosmeticsResult.error)) {
+    throw advisorCosmeticsResult.error;
+  }
+  advisorCosmeticsReady = !advisorCosmeticsResult.error;
+  advisorCustomCosmetics = advisorCosmeticsResult.data || [];
+  [profiles, channels, applications] = results.slice(0, 3).map((result) => result.data);
+  shopItems = shopItemsResult.data;
   memberInventories = [
     ...memberInventories.filter((item) => item.user_id !== profile.id),
     ...ownInventoryResult.data,
@@ -635,6 +652,30 @@ function renderChat() {
 function getMessageCosmetics() {
   const itemsById = new Map(shopItems.map((item) => [item.id, item]));
   const cosmeticsByUser = new Map();
+  for (const custom of advisorCustomCosmetics) {
+    const cosmetics = [];
+    if (custom.custom_title) {
+      cosmetics.push({
+        id: `custom-title-${custom.user_id}`,
+        user_id: custom.user_id,
+        category: "Titles",
+        effect_type: "title",
+        name: custom.custom_title,
+        custom_color: custom.title_color,
+      });
+    }
+    if (custom.effect_id && custom.effect_id !== "none") {
+      cosmetics.push({
+        id: custom.effect_id,
+        user_id: custom.user_id,
+        category: "Name effects",
+        effect_type: "effect",
+        name: custom.effect_id,
+        custom_color: custom.effect_color,
+      });
+    }
+    if (cosmetics.length) cosmeticsByUser.set(custom.user_id, cosmetics);
+  }
   for (const entry of memberInventories) {
     if (cosmeticEquipReady && !entry.equipped) continue;
     const item = itemsById.get(entry.item_id);
@@ -653,7 +694,13 @@ function renderMessage(message, cosmeticsByUser) {
   const colorItem = ownedItems.find((item) => item.effect_type === "color");
   const nameEffect = ownedItems.find((item) => item.effect_type === "effect");
   const nameEffectClass = ["stardust", "golden-hour", "fire", "glitch", "neon-pulse", "ice", "toxic", "electric", "shadow", "rainbow"]
+    .concat(["advisor-aura", "void-flare"])
     .includes(nameEffect?.id) ? nameEffect.id : "";
+  const authorStyles = [
+    colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : "",
+    nameEffect?.custom_color ? `--name-effect-color:${escapeHTML(nameEffect.custom_color)}` : "",
+    nameEffect?.custom_color ? `text-shadow:0 0 8px ${escapeHTML(nameEffect.custom_color)},0 0 18px ${escapeHTML(nameEffect.custom_color)}` : "",
+  ].filter(Boolean).join(";");
   const nameTags = ownedItems.filter((item) => item.effect_type === "tag" && item.category !== "Titles").slice(0, 3);
   const titleItem = ownedItems.find((item) => item.category === "Titles");
   const canDelete = message.author_id === profile.id
@@ -669,7 +716,7 @@ function renderMessage(message, cosmeticsByUser) {
       ? `<a href="${escapeHTML(message.image_url)}" target="_blank" rel="noopener noreferrer"><img class="message-image" src="${escapeHTML(message.image_url)}" alt="Shared image" loading="lazy" /></a>`
       : ""
     : "";
-  return `<article class="message" id="message-${message.id}">${avatar(user)}<div class="message-main"><div class="message-meta"><button class="message-author ${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" data-profile-id="${escapeHTML(user.id)}" style="${colorItem ? `color:${escapeHTML(colorItem.effect_value)}` : ""}">${escapeHTML(user.username)}</button>${titleItem ? `<span class="shop-title">${escapeHTML(titleItem.name)}</span>` : ""}${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}${messageExtensionsReady ? `<button class="message-reply" data-reply-message="${message.id}" aria-label="Reply to message">Reply</button>` : ""}</div>${replyPreview}<div class="message-text">${formatted}</div>${image}</div></article>`;
+  return `<article class="message" id="message-${message.id}">${avatar(user)}<div class="message-main"><div class="message-meta"><button class="message-author ${nameEffectClass ? `name-effect ${nameEffectClass}` : ""}" data-profile-id="${escapeHTML(user.id)}" style="${authorStyles}">${escapeHTML(user.username)}</button>${titleItem ? `<span class="shop-title" ${titleItem.custom_color ? `style="color:${escapeHTML(titleItem.custom_color)}"` : ""}>${escapeHTML(titleItem.name)}</span>` : ""}${nameTags.map((item) => `<span class="shop-tag">${escapeHTML(item.name)}</span>`).join("")}${user.rank !== "Member" ? rankLabel(user.rank) : ""}<time>${escapeHTML(time)}</time>${deleteButton}${messageExtensionsReady ? `<button class="message-reply" data-reply-message="${message.id}" aria-label="Reply to message">Reply</button>` : ""}</div>${replyPreview}<div class="message-text">${formatted}</div>${image}</div></article>`;
 }
 
 async function loadMessages() {
@@ -1126,7 +1173,14 @@ function renderApplication(application) {
 
 function renderShop() {
   const items = shopItems.filter((item) => selectedShopCategory === "All" || item.category === selectedShopCategory);
+  const canCustomize = rankLevel(profile.rank) >= rankLevel("Advisor");
+  const custom = advisorCustomCosmetics.find((item) => item.user_id === profile.id);
+  const customEditor = !canCustomize ? ""
+    : !advisorCosmeticsReady
+      ? '<div class="application-tip"><strong>Advisor cosmetics are ready to unlock.</strong> Run supabase/advisor-cosmetics.sql after supabase/equip-shop-items.sql.</div>'
+      : `<section class="advisor-cosmetics-editor"><div class="page-eyebrow">ADVISOR+ CUSTOM COSMETICS</div><h2>Create your own look</h2><p class="page-description">Set a personal title and build a name effect from a safe style and your own glow color.</p><form id="advisor-cosmetics-form"><div class="advisor-cosmetics-fields"><label class="form-field">Custom title <input name="custom-title" maxlength="32" value="${escapeHTML(custom?.custom_title || "")}" placeholder="Up to 32 characters" /></label><label class="form-field">Title color <input name="title-color" type="color" value="${escapeHTML(custom?.title_color || "#f5f3ff")}" /></label><label class="form-field">Name effect <select name="effect-id">${[["none", "None"], ["stardust", "Stardust"], ["golden-hour", "Golden hour"], ["fire", "Fire"], ["glitch", "Glitch"], ["neon-pulse", "Neon pulse"], ["ice", "Ice"], ["toxic", "Toxic"], ["electric", "Electric"], ["shadow", "Shadow"], ["rainbow", "Rainbow"], ["advisor-aura", "Advisor aura"], ["void-flare", "Void flare"]].map(([value, label]) => `<option value="${value}" ${value === (custom?.effect_id || "none") ? "selected" : ""}>${label}</option>`).join("")}</select></label><label class="form-field">Effect color <input name="effect-color" type="color" value="${escapeHTML(custom?.effect_color || "#cdbbff")}" /></label></div><button class="primary-button" type="submit">Save custom cosmetics</button></form></section>`;
   return `<section class="page-wrap"><div class="page-heading-row"><div><div class="page-eyebrow">Make it yours</div><h1 class="page-title">The community shop</h1><p class="page-description">Equip up to three tags and one title, name color, and effect. Switch your owned cosmetics whenever you like. Earn gems by joining the conversation.</p>${cosmeticEquipReady ? "" : '<p class="field-hint">Run supabase/equip-shop-items.sql to enable cosmetic loadouts.</p>'}</div><div class="shop-balances"><span class="balance-chip">● ${profile.coins}</span><span class="balance-chip">◆ ${profile.gems}</span></div></div>
+    ${customEditor}
     <div class="shop-tabs">${SHOP_CATEGORIES.map((category) => `<button class="filter-chip ${selectedShopCategory === category ? "active" : ""}" data-shop-category="${category}">${category}</button>`).join("")}</div>
     <div class="shop-grid">${items.map((item) => {
       const ownedItem = memberInventories.find((entry) => entry.user_id === profile.id && entry.item_id === item.id);
@@ -1141,7 +1195,7 @@ function renderShop() {
           : !equipable
             ? '<button class="buy-button owned" disabled>Owned</button>'
           : `<button class="buy-button ${equipped ? "owned" : ""}" ${equipped ? "disabled" : `data-equip="${escapeHTML(item.id)}"`}>${equipped ? "Equipped" : "Equip"}</button>`;
-      return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div><h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span>${action}</div></article>`;
+      return `<article class="shop-item"><div class="item-art ${item.category === "Tags" ? "tag-art" : item.category === "Name effects" ? "effect-art" : ""}">${escapeHTML(item.icon)}</div>${item.required_rank ? `<small class="rank-exclusive">${escapeHTML(item.required_rank)}+</small>` : ""}<h3>${escapeHTML(item.name)}</h3><p>${escapeHTML(item.description)}</p><div class="item-buy"><span class="item-price ${item.currency === "gems" ? "gems" : ""}">${currency} ${item.price}</span>${action}</div></article>`;
     }).join("")}</div></section>`;
 }
 
@@ -1746,6 +1800,7 @@ function bindViewEvents() {
   $$("[data-shop-category]").forEach((button) => button.addEventListener("click", () => { selectedShopCategory = button.dataset.shopCategory; renderView(); }));
   $$("[data-buy]").forEach((button) => button.addEventListener("click", () => purchaseItem(button.dataset.buy)));
   $$("[data-equip]").forEach((button) => button.addEventListener("click", () => equipShopItem(button.dataset.equip)));
+  $("#advisor-cosmetics-form")?.addEventListener("submit", saveAdvisorCosmetics);
   $$("[data-tycoon-action]").forEach((button) => button.addEventListener("click", () => {
     if (button.dataset.tycoonAction === "fish") void catchFish();
     else void runTycoonAction(button.dataset.tycoonAction);
@@ -2145,6 +2200,50 @@ async function purchaseItem(itemId) {
     await refreshCommunityAndView();
     toast("Item added to your collection!");
   } catch (refreshError) { showError(refreshError, "Purchase completed, but the shop could not refresh."); }
+}
+
+async function saveAdvisorCosmetics(event) {
+  event.preventDefault();
+  if (rankLevel(profile.rank) < rankLevel("Advisor")) {
+    return toast("Only Advisors and above can create custom cosmetics.");
+  }
+  const form = event.currentTarget;
+  const formData = new FormData(form);
+  const customTitle = String(formData.get("custom-title") || "").trim();
+  if (customTitle.length > 32) return toast("Custom titles must be 32 characters or fewer.");
+  const submit = $("button[type='submit']", form);
+  submit.disabled = true;
+  const titleColor = String(formData.get("title-color") || "");
+  const effectId = String(formData.get("effect-id") || "none");
+  const effectColor = String(formData.get("effect-color") || "");
+  const { error } = await db.rpc("save_advisor_cosmetics", {
+    title_text: customTitle || null,
+    title_hex: titleColor || null,
+    effect_name: effectId,
+    effect_hex: effectColor,
+  });
+  if (error) {
+    submit.disabled = false;
+    return showError(error, "Could not save your custom cosmetics.");
+  }
+  advisorCustomCosmetics = [
+    ...advisorCustomCosmetics.filter((item) => item.user_id !== profile.id),
+    {
+      user_id: profile.id,
+      custom_title: customTitle || null,
+      title_color: customTitle ? titleColor : null,
+      effect_id: effectId,
+      effect_color: effectColor,
+    },
+  ];
+  renderView();
+  try {
+    await loadCommunity();
+    renderView();
+    toast("Your custom cosmetics have been saved.");
+  } catch (refreshError) {
+    showError(refreshError, "Custom cosmetics saved, but the shop could not refresh.");
+  }
 }
 
 async function equipShopItem(itemId) {
